@@ -1,55 +1,94 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { updateFile } from '../lib/drive.js'
 import { cachePage } from '../lib/cache.js'
-import { AUTOSAVE_DEBOUNCE_MS as SAVE_DEBOUNCE_MS } from '../lib/constants.js'
+import { AUTOSAVE_DEBOUNCE_MS } from '../lib/constants.js'
+
+const DRAFT_DEBOUNCE_MS = 300
 
 /**
- * Salva automaticamente o conteúdo da página no Drive após debounce.
+ * Salva a página no Drive após uma pausa na digitação.
  *
- * @param {string|null} fileId — ID do arquivo no Drive
- * @param {Object|null} data   — dados a salvar
- * @param {boolean} enabled    — se false, não salva (ex: durante carregamento)
- * @returns {{ saving, lastSaved, error }}
+ * - Só salva quando markDirty() foi chamado: abrir uma página não a modifica.
+ * - Cada edição vira um rascunho no IndexedDB antes de ir ao Drive.
+ * - Sair da página, trocar de aba ou desmontar salva na hora.
+ * - Gravações da mesma página nunca correm em paralelo.
+ *
+ * @param {string} fileId — ID no Drive (use key={fileId} no componente)
+ * @param {{current: Object|null}} dataRef — ref com os dados mais recentes
+ * @param {(saved: Object) => void} [onSaved]
  */
-export function useAutoSave(fileId, data, enabled = true) {
-  const [saving, setSaving]       = useState(false)
+export function useAutoSave(fileId, dataRef, onSaved) {
+  const [status, setStatus]       = useState('idle') // idle | dirty | saving | saved | error
   const [lastSaved, setLastSaved] = useState(null)
-  const [error, setError]         = useState(null)
-  const timerRef = useRef(null)
-  const dataRef  = useRef(data)
 
-  // Mantém ref sempre atualizada (evita closure stale)
-  useEffect(() => {
-    dataRef.current = data
-  })
+  const dirty      = useRef(false)
+  const timer      = useRef(null)
+  const draftTimer = useRef(null)
+  const running    = useRef(null)
+  const mounted    = useRef(true)
+  const onSavedRef = useRef(onSaved)
+  onSavedRef.current = onSaved
 
-  useEffect(() => {
-    if (!enabled || !fileId || !data) return
+  const report = useCallback((s) => { if (mounted.current) setStatus(s) }, [])
 
-    clearTimeout(timerRef.current)
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current)
+    if (running.current) await running.current.catch(() => {})
+    if (!dirty.current || !dataRef.current) return
 
-    timerRef.current = setTimeout(async () => {
-      setSaving(true)
-      setError(null)
+    dirty.current = false
+    clearTimeout(draftTimer.current)
+    const payload = { ...dataRef.current, updatedAt: new Date().toISOString() }
 
+    running.current = (async () => {
+      report('saving')
+      await cachePage(fileId, payload, true)
       try {
-        const payload = {
-          ...dataRef.current,
-          updatedAt: new Date().toISOString(),
-        }
         await updateFile(fileId, payload)
-        await cachePage(fileId, payload)
-        setLastSaved(new Date())
       } catch (err) {
-        console.error('[AutoSave] Erro ao salvar:', err)
-        setError('Falha ao salvar. Verifique sua conexão.')
-      } finally {
-        setSaving(false)
+        dirty.current = true
+        report('error')
+        throw err
       }
-    }, SAVE_DEBOUNCE_MS)
+      if (!dirty.current) await cachePage(fileId, payload, false)
+      if (mounted.current) setLastSaved(new Date())
+      report(dirty.current ? 'dirty' : 'saved')
+      onSavedRef.current?.(payload)
+    })()
 
-    return () => clearTimeout(timerRef.current)
-  }, [fileId, data, enabled])
+    try { await running.current } finally { running.current = null }
+  }, [fileId, dataRef, report])
 
-  return { saving, lastSaved, error }
+  const markDirty = useCallback(() => {
+    dirty.current = true
+    report('dirty')
+
+    clearTimeout(draftTimer.current)
+    draftTimer.current = setTimeout(() => cachePage(fileId, dataRef.current, true), DRAFT_DEBOUNCE_MS)
+
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      flush().catch(err => console.error('[AutoSave] Erro ao salvar:', err))
+    }, AUTOSAVE_DEBOUNCE_MS)
+  }, [fileId, dataRef, flush, report])
+
+  useEffect(() => {
+    mounted.current = true
+    const saveNow = () => flush().catch(() => {})
+    const onHide  = () => { if (document.visibilityState === 'hidden') saveNow() }
+    const onLeave = (e) => { if (dirty.current || running.current) { saveNow(); e.preventDefault() } }
+
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('beforeunload', onLeave)
+    window.addEventListener('online', saveNow)
+    return () => {
+      mounted.current = false
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('beforeunload', onLeave)
+      window.removeEventListener('online', saveNow)
+      saveNow()
+    }
+  }, [flush])
+
+  return { status, lastSaved, markDirty, flush }
 }

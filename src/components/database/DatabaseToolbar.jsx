@@ -1,36 +1,22 @@
 /**
- * DatabaseToolbar.jsx — Atualizado na Fase 4
- *
- * Barra de abas de views + botões de ação do database.
- *
- * Novidades Fase 4:
- *  - Tabs para Calendar e Timeline
- *  - Prop extraActions: slot JSX para botões adicionais (coloração, templates)
- *  - Modal de edição de schema de propriedades (relation, rollup, formula, unique_id)
- *  - Configuração de view (filtros, ordenação, agrupamento)
+ * DatabaseToolbar.jsx — Abas de view, filtros e propriedades
  *
  * Props:
- *   schema           — schema do database
- *   activeView       — view ativa
- *   views            — array de views
- *   onViewSelect     — (viewId) => void
- *   onAddView        — (name, type) => void
- *   onUpdateView     — (viewId, patch) => void
- *   onDeleteView     — (viewId) => void
- *   onAddProperty    — (name, type, extras) => void
- *   onUpdateProperty — (propId, patch) => void
- *   onDeleteProperty — (propId) => void
- *   onAddItem        — () => void
- *   extraActions     — JSX | null  (slot para botões da Fase 4)
+ *   panel, onTogglePanel  — painel aberto: 'filter' | 'schema' | …
+ *   extraActions          — botões adicionais
  */
 
-import { useState, useRef } from 'react'
+import { useRef, useState } from 'react'
 import {
-  Plus, Settings2, ChevronDown, Trash2, GripVertical,
-  Table2, LayoutGrid, List, Columns, Calendar, AlignLeft,
-  Filter, ArrowUpDown, Group, Eye, EyeOff, X, Check,
+  Plus, Settings2, Trash2, Table2, LayoutGrid, List, Columns, Calendar, AlignLeft,
+  Filter, ArrowUpDown, Group, Eye, EyeOff, X,
 } from 'lucide-react'
 import { VIEW_TYPES, PROPERTY_TYPES } from '../../lib/constants.js'
+import { OPERATORS_BY_TYPE, defaultOperator, operatorNeedsValue } from '../../lib/filters.js'
+import { useDatabaseContext } from '../../contexts/DatabaseContext.jsx'
+import Popover, { PopoverItem } from '../ui/Popover.jsx'
+import FilterValueInput from './FilterValueInput.jsx'
+import { PROP_TYPE_LABELS, CREATABLE_TYPES } from './propertyTypes.js'
 import {
   RelationPropConfig, RollupPropConfig, FormulaPropConfig, UniqueIdPropConfig,
 } from './AdvancedPropertyEditors.jsx'
@@ -38,7 +24,7 @@ import {
 // ─── Ícones e rótulos por tipo de view ───────────────────────────
 
 const VIEW_META = {
-  [VIEW_TYPES.TABLE]:    { icon: <Table2 size={13} />,    label: 'Tabela' },
+  [VIEW_TYPES.TABLE]:    { icon: <Table2 size={13} />,     label: 'Tabela' },
   [VIEW_TYPES.GALLERY]:  { icon: <LayoutGrid size={13} />, label: 'Galeria' },
   [VIEW_TYPES.LIST]:     { icon: <List size={13} />,       label: 'Lista' },
   [VIEW_TYPES.BOARD]:    { icon: <Columns size={13} />,    label: 'Quadro' },
@@ -46,211 +32,113 @@ const VIEW_META = {
   [VIEW_TYPES.TIMELINE]: { icon: <AlignLeft size={13} />,  label: 'Timeline' },
 }
 
-// ─── Ícones por tipo de propriedade ──────────────────────────────
+// ─── Aba de view: clique troca; clique na ativa abre opções ───────
 
-const PROP_TYPE_LABELS = {
-  [PROPERTY_TYPES.TITLE]:        { icon: '🔤', label: 'Título' },
-  [PROPERTY_TYPES.TEXT]:         { icon: '📝', label: 'Texto' },
-  [PROPERTY_TYPES.NUMBER]:       { icon: '#',  label: 'Número' },
-  [PROPERTY_TYPES.SELECT]:       { icon: '🔘', label: 'Seleção' },
-  [PROPERTY_TYPES.MULTISELECT]:  { icon: '🏷️', label: 'Multi-seleção' },
-  [PROPERTY_TYPES.STATUS]:       { icon: '📊', label: 'Status' },
-  [PROPERTY_TYPES.CHECKBOX]:     { icon: '☑️', label: 'Checkbox' },
-  [PROPERTY_TYPES.DATE]:         { icon: '📅', label: 'Data' },
-  [PROPERTY_TYPES.URL]:          { icon: '🔗', label: 'URL' },
-  [PROPERTY_TYPES.EMAIL]:        { icon: '✉️', label: 'Email' },
-  [PROPERTY_TYPES.PHONE]:        { icon: '📞', label: 'Telefone' },
-  [PROPERTY_TYPES.RELATION]:     { icon: '↗️', label: 'Relação' },
-  [PROPERTY_TYPES.ROLLUP]:       { icon: '∑',  label: 'Rollup' },
-  [PROPERTY_TYPES.FORMULA]:      { icon: 'ƒ',  label: 'Fórmula' },
-  [PROPERTY_TYPES.UNIQUE_ID]:    { icon: '🆔', label: 'ID único' },
-  [PROPERTY_TYPES.FILE]:         { icon: '📎', label: 'Arquivo' },
-  [PROPERTY_TYPES.IMAGE]:        { icon: '🖼️', label: 'Imagem' },
-  [PROPERTY_TYPES.PLACE]:        { icon: '📍', label: 'Local' },
-  [PROPERTY_TYPES.PERSON]:       { icon: '👤', label: 'Pessoa' },
-  [PROPERTY_TYPES.CREATED_TIME]: { icon: '⏱️', label: 'Data de criação' },
-  [PROPERTY_TYPES.EDITED_TIME]:  { icon: '⏱️', label: 'Data de edição' },
-  [PROPERTY_TYPES.CREATED_BY]:   { icon: '👤', label: 'Criado por' },
-  [PROPERTY_TYPES.EDITED_BY]:    { icon: '👤', label: 'Editado por' },
-}
+function ViewTab({ view, isActive, canDelete, onSelect, onRename, onDelete }) {
+  const ref = useRef(null)
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(view.name)
 
-// Tipos disponíveis para criar (excluindo os automáticos)
-const CREATABLE_TYPES = [
-  PROPERTY_TYPES.TEXT,  PROPERTY_TYPES.NUMBER,  PROPERTY_TYPES.SELECT,
-  PROPERTY_TYPES.MULTISELECT, PROPERTY_TYPES.STATUS, PROPERTY_TYPES.CHECKBOX,
-  PROPERTY_TYPES.DATE,  PROPERTY_TYPES.URL,  PROPERTY_TYPES.EMAIL,
-  PROPERTY_TYPES.PHONE, PROPERTY_TYPES.RELATION, PROPERTY_TYPES.ROLLUP,
-  PROPERTY_TYPES.FORMULA, PROPERTY_TYPES.UNIQUE_ID, PROPERTY_TYPES.FILE,
-  PROPERTY_TYPES.IMAGE, PROPERTY_TYPES.PLACE,
-]
-
-// ─── DatabaseToolbar ──────────────────────────────────────────────
-
-export default function DatabaseToolbar({
-  schema,
-  activeView,
-  views,
-  onViewSelect,
-  onAddView,
-  onUpdateView,
-  onDeleteView,
-  onAddProperty,
-  onUpdateProperty,
-  onDeleteProperty,
-  onAddItem,
-  extraActions,
-  availableDatabases = [],   // para RelationPropConfig
-}) {
-  const [showAddView,   setShowAddView]   = useState(false)
-  const [showSchema,    setShowSchema]    = useState(false)   // modal de propriedades
-  const [showViewCfg,   setShowViewCfg]  = useState(false)   // filtros/sort/group
-  const [editingPropId, setEditingPropId] = useState(null)
-  const [newViewType,   setNewViewType]  = useState(VIEW_TYPES.TABLE)
-  const [newViewName,   setNewViewName]  = useState('')
-
-  function handleAddView() {
-    if (!newViewName.trim()) return
-    onAddView(newViewName.trim(), newViewType)
-    setNewViewName('')
-    setShowAddView(false)
+  function close() {
+    setOpen(false)
+    if (name.trim() && name.trim() !== view.name) onRename(name.trim())
   }
-
-  const sortedViews = [...views].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 
   return (
     <>
-      {/* ── Linha principal ───────────────────────────────────── */}
-      <div className="flex items-center gap-1 px-3 py-1.5 border-b overflow-x-auto flex-shrink-0"
-           style={{ borderColor: '#5C3D1E', background: '#2A1F14' }}>
-
-        {/* Tabs de view */}
-        <div className="flex items-center gap-0.5 flex-shrink-0">
-          {sortedViews.map(view => {
-            const meta = VIEW_META[view.type] ?? { icon: <Table2 size={13} />, label: view.name }
-            const isActive = view.id === activeView?.id
-            return (
-              <button
-                key={view.id}
-                onClick={() => onViewSelect(view.id)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs transition-all"
-                style={{
-                  background: isActive ? 'rgba(201,168,76,0.15)' : 'transparent',
-                  color: isActive ? '#C9A84C' : '#6B4C3B',
-                  borderBottom: isActive ? '2px solid #C9A84C' : '2px solid transparent',
-                }}>
-                {meta.icon}
-                {view.name}
-              </button>
-            )
-          })}
-        </div>
-
-        {/* Botão adicionar view */}
-        <div className="relative">
-          <button
-            onClick={() => setShowAddView(o => !o)}
-            className="flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-            style={{ color: '#5C3D1E' }}>
-            <Plus size={13} /> View
-          </button>
-
-          {showAddView && (
-            <div className="absolute left-0 top-8 z-50 rounded-lg border shadow-xl p-3 flex flex-col gap-2"
-                 style={{ background: '#2A1F14', borderColor: '#5C3D1E', minWidth: 220 }}>
-              <span className="text-xs font-semibold" style={{ color: '#6B4C3B' }}>Tipo de view</span>
-              <div className="grid grid-cols-2 gap-1">
-                {Object.entries(VIEW_META).map(([type, meta]) => (
-                  <button key={type}
-                          onClick={() => setNewViewType(type)}
-                          className="flex items-center gap-1.5 px-2 py-1.5 rounded text-xs transition-colors"
-                          style={{
-                            background: newViewType === type ? 'rgba(201,168,76,0.2)' : 'transparent',
-                            color: newViewType === type ? '#C9A84C' : '#6B4C3B',
-                            border: newViewType === type ? '1px solid rgba(201,168,76,0.4)' : '1px solid transparent',
-                          }}>
-                    {meta.icon} {meta.label}
-                  </button>
-                ))}
-              </div>
-              <input
-                value={newViewName}
-                onChange={e => setNewViewName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddView() }}
-                placeholder={`Nome (ex: ${VIEW_META[newViewType]?.label ?? 'Nova view'})`}
-                autoFocus
-                className="text-xs bg-transparent border rounded px-2 py-1.5 outline-none"
-                style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
-              />
-              <div className="flex gap-1">
-                <button onClick={handleAddView}
-                        className="flex-1 py-1.5 rounded text-xs font-serif transition-colors"
-                        style={{ background: '#8B4513', color: '#F5EDD6' }}>
-                  Criar
-                </button>
-                <button onClick={() => setShowAddView(false)}
-                        className="px-3 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-                        style={{ color: '#6B4C3B' }}>
-                  Cancelar
-                </button>
-              </div>
-            </div>
+      <button
+        ref={ref} type="button" aria-pressed={isActive}
+        onClick={() => { if (!isActive) onSelect(); else { setName(view.name); setOpen(o => !o) } }}
+        title={isActive ? 'Clique para renomear ou excluir' : undefined}
+        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-t text-xs whitespace-nowrap border-b-2 transition-colors ${
+          isActive ? 'bg-ouro/15 text-ouro border-ouro' : 'text-texto-suave border-transparent hover:text-card'}`}
+      >
+        {VIEW_META[view.type]?.icon ?? <Table2 size={13} />}
+        {view.name}
+      </button>
+      {open && (
+        <Popover anchorRef={ref} onClose={close} width={200} className="py-1">
+          <input
+            autoFocus value={name} onChange={e => setName(e.target.value)} aria-label="Nome da view"
+            onKeyDown={e => { if (e.key === 'Enter') close() }}
+            className="input-biblioteca w-[calc(100%-16px)] mx-2 my-1 py-1 text-xs"
+          />
+          {canDelete && (
+            <PopoverItem danger onClick={() => { setOpen(false); if (window.confirm(`Excluir a view "${view.name}"? Os itens não são afetados.`)) onDelete() }}>
+              <Trash2 size={12} /> Excluir view
+            </PopoverItem>
           )}
-        </div>
+        </Popover>
+      )}
+    </>
+  )
+}
 
-        {/* Separador */}
+function AddView({ onAdd }) {
+  const ref = useRef(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button ref={ref} type="button" onClick={() => setOpen(o => !o)} className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-texto-suave hover:text-card hover:bg-white/10">
+        <Plus size={13} /> View
+      </button>
+      {open && (
+        <Popover anchorRef={ref} onClose={() => setOpen(false)} width={170} className="py-1">
+          {Object.entries(VIEW_META).map(([type, meta]) => (
+            <PopoverItem key={type} onClick={() => { onAdd(meta.label, type); setOpen(false) }}>{meta.icon} {meta.label}</PopoverItem>
+          ))}
+        </Popover>
+      )}
+    </>
+  )
+}
+
+function PanelButton({ icon: Icon, label, count, active, onClick }) {
+  return (
+    <button
+      type="button" onClick={onClick} aria-expanded={active}
+      className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors ${active || count ? 'text-ouro' : 'text-texto-suave'}`}
+    >
+      <Icon size={13} /> <span className="max-sm:hidden">{label}</span>
+      {count > 0 && <span className="px-1 rounded bg-destaque text-card">{count}</span>}
+    </button>
+  )
+}
+
+// ─── DatabaseToolbar ──────────────────────────────────────────────
+
+export default function DatabaseToolbar({ panel, onTogglePanel, extraActions }) {
+  const {
+    schema, views, activeView, databases, setActiveViewId,
+    addView, updateView, deleteView, addProperty, updateProperty, deleteProperty,
+  } = useDatabaseContext()
+  const configured = (activeView?.filters?.length ?? 0) + (activeView?.sorts?.length ?? 0) + (activeView?.groupBy ? 1 : 0)
+  const onUpdateView = patch => updateView(activeView.id, patch)
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1 px-3 pb-1 border-b border-borda bg-superficie shrink-0">
+        {views.map(v => (
+          <ViewTab
+            key={v.id} view={v} isActive={v.id === activeView?.id} canDelete={views.length > 1}
+            onSelect={() => setActiveViewId(v.id)} onRename={name => updateView(v.id, { name })} onDelete={() => deleteView(v.id)}
+          />
+        ))}
+        <AddView onAdd={addView} />
         <div className="flex-1" />
-
-        {/* Extra actions (slot Fase 4: coloração, templates) */}
         {extraActions}
-
-        {/* Filtros / ordenação / agrupamento */}
-        <button
-          onClick={() => setShowViewCfg(o => !o)}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-          style={{ color: showViewCfg ? '#C9A84C' : '#6B4C3B' }}>
-          <Filter size={13} /> Filtrar
-        </button>
-
-        {/* Mostrar/ocultar propriedades */}
-        <button
-          onClick={() => setShowSchema(o => !o)}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-          style={{ color: showSchema ? '#C9A84C' : '#6B4C3B' }}>
-          <Settings2 size={13} /> Schema
-        </button>
-
-        {/* Novo item */}
-        <button
-          onClick={onAddItem}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-serif transition-colors ml-1"
-          style={{ background: '#8B4513', color: '#F5EDD6' }}>
-          <Plus size={13} /> Novo item
-        </button>
+        <PanelButton icon={Filter} label="Filtrar e ordenar" count={configured} active={panel === 'filter'} onClick={() => onTogglePanel('filter')} />
+        <PanelButton icon={Settings2} label="Propriedades" active={panel === 'schema'} onClick={() => onTogglePanel('schema')} />
       </div>
 
-      {/* ── Painel de filtros / sort / agrupamento ────────────── */}
-      {showViewCfg && activeView && (
-        <ViewConfigPanel
-          view={activeView}
-          schema={schema}
-          onUpdateView={patch => onUpdateView(activeView.id, patch)}
-          onClose={() => setShowViewCfg(false)}
-        />
+      {panel === 'filter' && activeView && (
+        <ViewConfigPanel view={activeView} schema={schema} onUpdateView={onUpdateView} onClose={() => onTogglePanel('filter')} />
       )}
-
-      {/* ── Painel de schema (propriedades) ──────────────────── */}
-      {showSchema && (
+      {panel === 'schema' && (
         <SchemaPanel
-          schema={schema}
-          editingPropId={editingPropId}
-          setEditingPropId={setEditingPropId}
-          onAddProperty={onAddProperty}
-          onUpdateProperty={onUpdateProperty}
-          onDeleteProperty={onDeleteProperty}
-          activeView={activeView}
-          onUpdateView={patch => onUpdateView(activeView?.id, patch)}
-          onClose={() => { setShowSchema(false); setEditingPropId(null) }}
-          availableDatabases={availableDatabases}
+          schema={schema} activeView={activeView} availableDatabases={databases}
+          onAddProperty={addProperty} onUpdateProperty={updateProperty} onDeleteProperty={deleteProperty}
+          onUpdateView={onUpdateView} onClose={() => onTogglePanel('schema')}
         />
       )}
     </>
@@ -262,14 +150,12 @@ export default function DatabaseToolbar({
 function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
   const [tab, setTab] = useState('filters')   // 'filters' | 'sorts' | 'group'
 
-  const filterableProps = schema.properties.filter(p =>
-    ![PROPERTY_TYPES.ROLLUP, PROPERTY_TYPES.FORMULA].includes(p.type)
-  )
+  const filterableProps = schema.properties.filter(p => OPERATORS_BY_TYPE[p.type])
   const sortableProps  = schema.properties
   const groupableProps = schema.properties.filter(p =>
     [
       PROPERTY_TYPES.SELECT, PROPERTY_TYPES.MULTISELECT, PROPERTY_TYPES.STATUS,
-      PROPERTY_TYPES.CHECKBOX, PROPERTY_TYPES.DATE, PROPERTY_TYPES.PERSON,
+      PROPERTY_TYPES.CHECKBOX, PROPERTY_TYPES.DATE, PROPERTY_TYPES.CREATED_BY,
     ].includes(p.type)
   )
 
@@ -282,7 +168,7 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
       filters: [...(view.filters ?? []), {
         id: crypto.randomUUID(),
         propertyId: first.id,
-        operator: 'contains',
+        operator: defaultOperator(first),
         value: '',
         conjunction: 'and',
       }],
@@ -334,7 +220,7 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
                   className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors"
                   style={{
                     background: tab === t.key ? 'rgba(201,168,76,0.15)' : 'transparent',
-                    color: tab === t.key ? '#C9A84C' : '#6B4C3B',
+                    color: tab === t.key ? '#C9A84C' : 'var(--suave)',
                   }}>
             {t.icon} {t.label}
             {t.key === 'filters' && (view.filters?.length ?? 0) > 0 &&
@@ -345,7 +231,7 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
           </button>
         ))}
         <div className="flex-1" />
-        <button onClick={onClose} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <button onClick={onClose} className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <X size={14} />
         </button>
       </div>
@@ -354,7 +240,7 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
       {tab === 'filters' && (
         <div className="flex flex-col gap-2">
           {(view.filters ?? []).map((f, i) => (
-            <div key={f.id} className="flex items-center gap-2">
+            <div key={f.id} className="flex flex-wrap items-center gap-2">
               {i > 0 && (
                 <select value={f.conjunction ?? 'and'}
                         onChange={e => updateFilter(f.id, { conjunction: e.target.value })}
@@ -365,16 +251,30 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
                 </select>
               )}
               <select value={f.propertyId}
-                      onChange={e => updateFilter(f.id, { propertyId: e.target.value })}
+                      onChange={e => {
+                        const prop = schema.properties.find(p => p.id === e.target.value)
+                        updateFilter(f.id, { propertyId: prop.id, operator: defaultOperator(prop), value: '' })
+                      }}
                       className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
                       style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
                 {filterableProps.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <input value={f.value ?? ''} onChange={e => updateFilter(f.id, { value: e.target.value })}
-                     placeholder="valor"
-                     className="text-xs bg-transparent border rounded px-2 py-1 outline-none flex-1"
-                     style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
-              <button onClick={() => removeFilter(f.id)} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+              {(() => {
+                const prop = schema.properties.find(p => p.id === f.propertyId)
+                return (
+                  <>
+                    <select value={f.operator} onChange={e => updateFilter(f.id, { operator: e.target.value })} aria-label="Condição"
+                            className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
+                            style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
+                      {(OPERATORS_BY_TYPE[prop?.type] ?? []).map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+                    </select>
+                    {operatorNeedsValue(f.operator) && (
+                      <FilterValueInput prop={prop} value={f.value} onChange={value => updateFilter(f.id, { value })} />
+                    )}
+                  </>
+                )
+              })()}
+              <button onClick={() => removeFilter(f.id)} aria-label="Remover" className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
                 <X size={12} />
               </button>
             </div>
@@ -402,10 +302,10 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
                       onChange={e => updateSort(s.id, { direction: e.target.value })}
                       className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
                       style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
-                <option value="asc">A → Z</option>
-                <option value="desc">Z → A</option>
+                <option value="asc">Crescente</option>
+                <option value="desc">Decrescente</option>
               </select>
-              <button onClick={() => removeSort(s.id)} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+              <button onClick={() => removeSort(s.id)} aria-label="Remover" className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
                 <X size={12} />
               </button>
             </div>
@@ -421,7 +321,7 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
       {/* Agrupamento */}
       {tab === 'group' && (
         <div className="flex items-center gap-2">
-          <span className="text-xs" style={{ color: '#6B4C3B' }}>Agrupar por:</span>
+          <span className="text-xs" style={{ color: 'var(--suave)' }}>Agrupar por:</span>
           <select
             value={view.groupBy ?? ''}
             onChange={e => onUpdateView({ groupBy: e.target.value || null })}
@@ -438,19 +338,26 @@ function ViewConfigPanel({ view, schema, onUpdateView, onClose }) {
 
 // ─── SchemaPanel — lista e edita propriedades ─────────────────────
 
+const NEEDS_SETUP = new Set([
+  PROPERTY_TYPES.RELATION, PROPERTY_TYPES.ROLLUP, PROPERTY_TYPES.FORMULA,
+  PROPERTY_TYPES.SELECT, PROPERTY_TYPES.MULTISELECT, PROPERTY_TYPES.UNIQUE_ID,
+])
+
 function SchemaPanel({
-  schema, editingPropId, setEditingPropId,
+  schema,
   onAddProperty, onUpdateProperty, onDeleteProperty,
   activeView, onUpdateView,
   onClose, availableDatabases,
 }) {
+  const [editingPropId, setEditingPropId] = useState(null)
   const [showAddProp, setShowAddProp] = useState(false)
   const [newPropName, setNewPropName] = useState('')
   const [newPropType, setNewPropType] = useState(PROPERTY_TYPES.TEXT)
 
   function handleAdd() {
-    if (!newPropName.trim()) return
-    onAddProperty(newPropName.trim(), newPropType)
+    const prop = onAddProperty(newPropName.trim() || PROP_TYPE_LABELS[newPropType].label, newPropType)
+    // Estes tipos só funcionam depois de configurados
+    if (NEEDS_SETUP.has(newPropType)) setEditingPropId(prop.id)
     setNewPropName('')
     setShowAddProp(false)
   }
@@ -461,14 +368,14 @@ function SchemaPanel({
     <div className="border-b px-4 py-3 flex flex-col gap-3"
          style={{ borderColor: '#5C3D1E', background: '#1C1610' }}>
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold" style={{ color: '#6B4C3B' }}>PROPRIEDADES DO SCHEMA</span>
-        <button onClick={onClose} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <span className="text-xs font-semibold" style={{ color: 'var(--suave)' }}>PROPRIEDADES</span>
+        <button onClick={onClose} className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <X size={14} />
         </button>
       </div>
 
       {/* Lista de propriedades */}
-      <div className="flex flex-col gap-1 max-h-64 overflow-y-auto">
+      <div className="flex flex-col gap-1 max-h-[38vh] overflow-y-auto">
         {schema.properties.map(prop => {
           const meta    = PROP_TYPE_LABELS[prop.type] ?? { icon: '•', label: prop.type }
           const isTitle = prop.type === PROPERTY_TYPES.TITLE
@@ -480,7 +387,7 @@ function SchemaPanel({
               <div className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-white/5 transition-colors">
                 <span className="text-xs w-5 text-center flex-shrink-0">{meta.icon}</span>
                 <span className="text-xs flex-1 truncate" style={{ color: '#F5EDD6' }}>{prop.name}</span>
-                <span className="text-xs" style={{ color: '#5C3D1E' }}>{meta.label}</span>
+                <span className="text-xs" style={{ color: 'var(--apagado)' }}>{meta.label}</span>
 
                 {/* Ocultar/mostrar na view */}
                 {activeView && !isTitle && (
@@ -494,27 +401,25 @@ function SchemaPanel({
                       })
                     }}
                     className="p-1 rounded hover:bg-white/10 transition-colors"
-                    style={{ color: hidden ? '#5C3D1E' : '#6B4C3B' }}
+                    style={{ color: hidden ? 'var(--apagado)' : 'var(--suave)' }}
                     title={hidden ? 'Mostrar propriedade' : 'Ocultar propriedade'}>
                     {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
                   </button>
                 )}
 
                 {/* Editar */}
-                {!isTitle && (
-                  <button
+                  <button title="Configurar" aria-label={`Configurar ${prop.name}`}
                     onClick={() => setEditingPropId(isEditing ? null : prop.id)}
                     className="p-1 rounded hover:bg-white/10 transition-colors"
-                    style={{ color: isEditing ? '#C9A84C' : '#6B4C3B' }}>
+                    style={{ color: isEditing ? '#C9A84C' : 'var(--suave)' }}>
                     <Settings2 size={12} />
                   </button>
-                )}
 
                 {/* Deletar */}
                 {!isTitle && (
-                  <button onClick={() => onDeleteProperty(prop.id)}
+                  <button title="Excluir" aria-label={`Excluir ${prop.name}`} onClick={() => { if (window.confirm(`Excluir a propriedade "${prop.name}"? Os valores dela deixam de aparecer em todos os itens.`)) onDeleteProperty(prop.id) }}
                           className="p-1 rounded hover:bg-white/10 transition-colors"
-                          style={{ color: '#6B4C3B' }}>
+                          style={{ color: 'var(--suave)' }}>
                     <Trash2 size={12} />
                   </button>
                 )}
@@ -541,10 +446,10 @@ function SchemaPanel({
             autoFocus value={newPropName} onChange={e => setNewPropName(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') handleAdd() }}
             placeholder="Nome da propriedade"
-            className="text-xs bg-transparent outline-none"
+            className="input-biblioteca text-xs py-1"
             style={{ color: '#F5EDD6' }}
           />
-          <div className="grid grid-cols-3 gap-1 max-h-40 overflow-y-auto">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 max-h-40 overflow-y-auto">
             {CREATABLE_TYPES.map(type => {
               const m = PROP_TYPE_LABELS[type] ?? { icon: '•', label: type }
               return (
@@ -552,7 +457,7 @@ function SchemaPanel({
                         className="flex items-center gap-1 px-1.5 py-1 rounded text-xs transition-colors"
                         style={{
                           background: newPropType === type ? 'rgba(201,168,76,0.2)' : 'transparent',
-                          color: newPropType === type ? '#C9A84C' : '#6B4C3B',
+                          color: newPropType === type ? '#C9A84C' : 'var(--suave)',
                           border: newPropType === type ? '1px solid rgba(201,168,76,0.4)' : '1px solid transparent',
                         }}>
                   {m.icon} {m.label}
@@ -568,7 +473,7 @@ function SchemaPanel({
             </button>
             <button onClick={() => setShowAddProp(false)}
                     className="px-3 py-1 rounded text-xs hover:bg-white/10"
-                    style={{ color: '#6B4C3B' }}>
+                    style={{ color: 'var(--suave)' }}>
               Cancelar
             </button>
           </div>
@@ -598,7 +503,8 @@ function PropEditPanel({ prop, schema, availableDatabases, onChange }) {
           value={name}
           onChange={e => setName(e.target.value)}
           onBlur={() => { if (name.trim() && name !== prop.name) onChange({ name: name.trim() }) }}
-          onKeyDown={e => { if (e.key === 'Enter') onChange({ name: name.trim() }) }}
+          onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+          aria-label="Nome da propriedade"
           className="flex-1 text-xs bg-transparent border-b outline-none"
           style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
         />
@@ -607,7 +513,7 @@ function PropEditPanel({ prop, schema, availableDatabases, onChange }) {
       {/* Configurações específicas por tipo (Fase 4) */}
       {prop.type === PROPERTY_TYPES.RELATION && (
         <RelationPropConfig
-          prop={prop} availableDatabases={availableDatabases}
+          prop={prop} schema={schema} availableDatabases={availableDatabases}
           onChange={onChange}
         />
       )}
@@ -633,7 +539,7 @@ function PropEditPanel({ prop, schema, availableDatabases, onChange }) {
       {/* Formato de número */}
       {prop.type === PROPERTY_TYPES.NUMBER && (
         <div className="flex items-center gap-2">
-          <span className="text-xs" style={{ color: '#6B4C3B' }}>Formato:</span>
+          <span className="text-xs" style={{ color: 'var(--suave)' }}>Formato:</span>
           <select value={prop.format ?? 'number'}
                   onChange={e => onChange({ format: e.target.value })}
                   className="text-xs bg-transparent border rounded px-2 py-0.5 outline-none"
@@ -658,7 +564,7 @@ function SelectOptionsEditor({ prop, onChange }) {
 
   function addOption() {
     if (!newOpt.trim()) return
-    const opt = { id: crypto.randomUUID(), name: newOpt.trim(), color: 'azul' }
+    const opt = { id: crypto.randomUUID(), name: newOpt.trim(), color: COLORS[(prop.options ?? []).length % COLORS.length] }
     onChange({ options: [...(prop.options ?? []), opt] })
     setNewOpt('')
   }
@@ -673,7 +579,7 @@ function SelectOptionsEditor({ prop, onChange }) {
 
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-xs" style={{ color: '#6B4C3B' }}>Opções:</span>
+      <span className="text-xs" style={{ color: 'var(--suave)' }}>Opções:</span>
       {(prop.options ?? []).map(opt => (
         <div key={opt.id} className="flex items-center gap-1.5">
           <select value={opt.color}
@@ -686,7 +592,7 @@ function SelectOptionsEditor({ prop, onChange }) {
                  onChange={e => updateOption(opt.id, { name: e.target.value })}
                  className="flex-1 text-xs bg-transparent border-b outline-none"
                  style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
-          <button onClick={() => removeOption(opt.id)} style={{ color: '#6B4C3B' }}>
+          <button onClick={() => removeOption(opt.id)} style={{ color: 'var(--suave)' }}>
             <X size={11} />
           </button>
         </div>

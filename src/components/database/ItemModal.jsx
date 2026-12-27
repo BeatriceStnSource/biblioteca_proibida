@@ -1,296 +1,123 @@
 /**
- * ItemModal.jsx — Fase 4
+ * ItemModal.jsx — Janela de um item: propriedades e conteúdo
  *
- * Modal de edição completa de um item de database.
- * Exibe todas as propriedades do schema + área de blocos de conteúdo.
- *
- * Novidades Fase 4:
- *  - Propriedades avançadas: relation, rollup, formula, unique_id
- *  - Mostra valores computados (formula/rollup) em modo somente leitura
- *  - Passa relatedData para RelationCell
- *  - Coloração do header por regras condicionais
- *
- * Props:
- *   item            — item completo (com _fileId e _computed)
- *   schema          — schema do database
- *   relatedData     — { [dbId]: { schema, items } }
- *   onSave          — (updatedItem) => Promise<void>
- *   onDelete        — () => Promise<void>
- *   onClose         — () => void
- *   getComputedValue — (item, propId) => any
+ * As mudanças vão direto para o DatabaseContext, que grava em seguida;
+ * fechar a janela nunca perde nada. O conteúdo usa o mesmo BlockEditor
+ * das páginas.
  */
 
-import { useState, useCallback, useRef } from 'react'
-import { X, Trash2, ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
-import { PROPERTY_TYPES } from '../../lib/constants.js'
+import { useMemo, useState } from 'react'
+import { X, Trash2, ChevronDown, ChevronRight, Maximize2, Minimize2, Layers } from 'lucide-react'
+import { createTemplate, getItemTitle } from '../../lib/database.js'
+import { createBlock, normalizeBlocks, blocksToText } from '../../lib/blocks.js'
+import { READONLY_TYPES } from '../../lib/propValue.js'
+import { formatDateBR } from '../../lib/dates.js'
+import { PROP_TYPE_LABELS } from './propertyTypes.js'
 import PropertyCell from './PropertyCell.jsx'
+import BlockEditor from '../editor/BlockEditor.jsx'
+import Modal from '../ui/Modal.jsx'
+import { useToast } from '../ui/Toast.jsx'
 
-// ─── ItemModal ────────────────────────────────────────────────────
-
-export default function ItemModal({
-  item,
-  schema,
-  relatedData = {},
-  onSave,
-  onDelete,
-  onClose,
-  getComputedValue,
-}) {
-  const [draft, setDraft]           = useState(item)
-  const [saving, setSaving]         = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  const [propsOpen, setPropsOpen]   = useState(true)
-  const saveTimer                   = useRef(null)
-
-  // Debounce de auto-save: 1.5s após última edição
-  function scheduleSave(updated) {
-    clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => {
-      setSaving(true)
-      onSave(updated).finally(() => setSaving(false))
-    }, 1500)
-  }
-
-  function updateProp(propId, value, type) {
-    const updated = {
-      ...draft,
-      properties: {
-        ...draft.properties,
-        [propId]: { type, value },
-      },
-    }
-    setDraft(updated)
-    scheduleSave(updated)
-  }
-
-  async function handleDelete() {
-    if (!confirming) { setConfirming(true); return }
-    await onDelete()
-  }
-
-  // Título da página (prop title)
-  const titleProp  = schema.properties.find(p => p.type === PROPERTY_TYPES.TITLE)
-  const title      = titleProp
-    ? (draft.properties?.[titleProp.id]?.value || 'Sem título')
-    : 'Sem título'
-
-  // Separa propriedades editáveis das somente-leitura
-  const readonlyTypes = [
-    PROPERTY_TYPES.CREATED_TIME, PROPERTY_TYPES.EDITED_TIME,
-    PROPERTY_TYPES.CREATED_BY,   PROPERTY_TYPES.EDITED_BY,
-    PROPERTY_TYPES.UNIQUE_ID,    PROPERTY_TYPES.FORMULA,
-    PROPERTY_TYPES.ROLLUP,
-  ]
-
-  const editableProps  = schema.properties.filter(p => !readonlyTypes.includes(p.type))
-  const computedProps  = schema.properties.filter(p => readonlyTypes.includes(p.type))
-
+function PropRow({ prop, children }) {
   return (
-    /* Backdrop */
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-16 px-4"
-      style={{ background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(2px)' }}
-      onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-
-      {/* Painel */}
-      <div
-        className="w-full rounded-xl shadow-2xl overflow-hidden flex flex-col"
-        style={{
-          maxWidth: 720,
-          maxHeight: '80vh',
-          background: '#F5EDD6',
-          border: '2px solid #5C3D1E',
-        }}>
-
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b flex-shrink-0"
-             style={{ borderColor: '#C9A84C', background: '#EDE0C4' }}>
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-lg">{schema.icon ?? '🗂️'}</span>
-            <span className="font-serif text-base truncate" style={{ color: '#2C1810' }}>{title}</span>
-            {saving && (
-              <span className="text-xs" style={{ color: '#8B4513' }}>Salvando…</span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {/* Abrir como página completa (placeholder) */}
-            <button className="p-1.5 rounded hover:bg-black/5 transition-colors"
-                    title="Abrir página completa"
-                    style={{ color: '#6B4C3B' }}>
-              <ExternalLink size={15} />
-            </button>
-            {/* Deletar */}
-            <button
-              onClick={handleDelete}
-              className="p-1.5 rounded transition-colors hover:bg-red-100"
-              title={confirming ? 'Clique para confirmar exclusão' : 'Excluir item'}
-              style={{ color: confirming ? '#c0392b' : '#6B4C3B' }}>
-              <Trash2 size={15} />
-            </button>
-            {confirming && (
-              <button onClick={() => setConfirming(false)}
-                      className="text-xs px-2 py-1 rounded" style={{ color: '#6B4C3B' }}>
-                Cancelar
-              </button>
-            )}
-            <button onClick={onClose}
-                    className="p-1.5 rounded hover:bg-black/5 transition-colors"
-                    style={{ color: '#6B4C3B' }}>
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-
-        {/* Corpo com scroll */}
-        <div className="flex-1 overflow-y-auto">
-
-          {/* Propriedades */}
-          <div className="border-b" style={{ borderColor: '#C9A84C' }}>
-            {/* Toggle "Propriedades" */}
-            <button
-              onClick={() => setPropsOpen(o => !o)}
-              className="w-full flex items-center gap-2 px-5 py-2.5 text-left hover:bg-black/5 transition-colors">
-              {propsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span className="text-xs font-semibold tracking-wide" style={{ color: '#8B4513' }}>
-                PROPRIEDADES
-              </span>
-            </button>
-
-            {propsOpen && (
-              <div className="px-5 pb-4 flex flex-col gap-3">
-
-                {/* Propriedades editáveis */}
-                {editableProps.map(prop => {
-                  const cell  = draft.properties?.[prop.id]
-                  const value = cell?.value ?? null
-
-                  return (
-                    <PropRow key={prop.id} prop={prop}>
-                      <PropertyCell
-                        prop={prop}
-                        value={value}
-                        computedValue={getComputedValue?.(item, prop.id)}
-                        relatedData={relatedData}
-                        onChange={newVal => updateProp(prop.id, newVal, prop.type)}
-                        readOnly={false}
-                      />
-                    </PropRow>
-                  )
-                })}
-
-                {/* Propriedades somente-leitura (computed / automáticas) */}
-                {computedProps.length > 0 && (
-                  <>
-                    <div className="pt-1 pb-0.5">
-                      <span className="text-xs tracking-wide" style={{ color: '#8B4513', opacity: 0.6 }}>
-                        CALCULADAS / AUTOMÁTICAS
-                      </span>
-                    </div>
-                    {computedProps.map(prop => {
-                      const cell  = draft.properties?.[prop.id]
-                      const raw   = cell?.value ?? null
-                      const comp  = getComputedValue?.(item, prop.id)
-
-                      return (
-                        <PropRow key={prop.id} prop={prop}>
-                          <PropertyCell
-                            prop={prop}
-                            value={raw}
-                            computedValue={comp}
-                            relatedData={relatedData}
-                            onChange={null}
-                            readOnly={true}
-                          />
-                        </PropRow>
-                      )
-                    })}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Área de conteúdo (blocos) — placeholder */}
-          {/* Na integração final, montar aqui o PageEditor com item.blocks */}
-          <div className="px-8 py-6">
-            {item.blocks && item.blocks.length > 0 ? (
-              <div className="font-serif text-sm" style={{ color: '#2C1810', lineHeight: 1.8 }}>
-                {/* Blocos serão renderizados pelo PageEditor quando integrado */}
-                <p style={{ color: '#6B4C3B', fontStyle: 'italic' }}>
-                  Este item possui {item.blocks.length} bloco(s) de conteúdo.
-                  Abra a página completa para editar.
-                </p>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center py-8 gap-2" style={{ color: '#8B4513', opacity: 0.4 }}>
-                <span className="text-3xl">📄</span>
-                <p className="font-serif text-sm">Sem conteúdo ainda.</p>
-                <p className="text-xs">Abra a página completa para adicionar blocos.</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between px-5 py-2.5 border-t flex-shrink-0"
-             style={{ borderColor: '#C9A84C', background: '#EDE0C4' }}>
-          <span className="text-xs" style={{ color: '#8B4513' }}>
-            {item.createdAt
-              ? `Criado em ${new Date(item.createdAt).toLocaleDateString('pt-BR')}`
-              : ''}
-          </span>
-          <button
-            onClick={() => { clearTimeout(saveTimer.current); setSaving(true); onSave(draft).finally(() => { setSaving(false); onClose() }) }}
-            className="px-4 py-1.5 rounded font-serif text-sm transition-colors"
-            style={{ background: '#8B4513', color: '#F5EDD6' }}>
-            Salvar e fechar
-          </button>
-        </div>
+    <div className="flex items-start gap-3 min-h-[30px]">
+      <div className="flex items-center gap-1.5 w-36 max-sm:w-28 shrink-0 pt-1" title={prop.name}>
+        <span className="text-xs w-5 text-center">{PROP_TYPE_LABELS[prop.type]?.icon ?? '•'}</span>
+        <span className="text-xs font-sans truncate text-texto-suave">{prop.name}</span>
       </div>
+      <div className="flex-1 min-w-0">{children}</div>
     </div>
   )
 }
 
-// ─── PropRow ──────────────────────────────────────────────────────
+function HeaderButton({ icon: Icon, label, danger, ...props }) {
+  return (
+    <button type="button" title={label} aria-label={label} {...props} className={`p-1.5 rounded transition-colors hover:bg-black/10 ${danger ? 'text-[#b03a2e]' : 'text-texto-suave'}`}>
+      <Icon size={15} />
+    </button>
+  )
+}
 
-function PropRow({ prop, children }) {
-  const typeLabels = {
-    [PROPERTY_TYPES.TITLE]:        '🔤',
-    [PROPERTY_TYPES.TEXT]:         '📝',
-    [PROPERTY_TYPES.NUMBER]:       '#',
-    [PROPERTY_TYPES.SELECT]:       '🔘',
-    [PROPERTY_TYPES.MULTISELECT]:  '🏷️',
-    [PROPERTY_TYPES.STATUS]:       '📊',
-    [PROPERTY_TYPES.CHECKBOX]:     '☑️',
-    [PROPERTY_TYPES.DATE]:         '📅',
-    [PROPERTY_TYPES.URL]:          '🔗',
-    [PROPERTY_TYPES.EMAIL]:        '✉️',
-    [PROPERTY_TYPES.PHONE]:        '📞',
-    [PROPERTY_TYPES.RELATION]:     '↗️',
-    [PROPERTY_TYPES.ROLLUP]:       '∑',
-    [PROPERTY_TYPES.FORMULA]:      'ƒ',
-    [PROPERTY_TYPES.UNIQUE_ID]:    '🆔',
-    [PROPERTY_TYPES.FILE]:         '📎',
-    [PROPERTY_TYPES.IMAGE]:        '🖼️',
-    [PROPERTY_TYPES.PLACE]:        '📍',
-    [PROPERTY_TYPES.PERSON]:       '👤',
-    [PROPERTY_TYPES.CREATED_TIME]: '⏱️',
-    [PROPERTY_TYPES.EDITED_TIME]:  '⏱️',
-    [PROPERTY_TYPES.CREATED_BY]:   '👤',
-    [PROPERTY_TYPES.EDITED_BY]:    '👤',
+export default function ItemModal({ item, schema, relatedData, saving, onUpdateProp, onUpdateBlocks, onSaveTemplate, onDelete, onClose }) {
+  const toast = useToast()
+  const [propsOpen, setPropsOpen]   = useState(true)
+  const [expanded, setExpanded]     = useState(false)
+  const [confirming, setConfirming] = useState(false)
+
+  // Itens sem conteúdo ganham um parágrafo em memória; só grava ao escrever
+  const starter = useMemo(() => [createBlock()], [])
+  const blocks  = useMemo(() => (item.blocks?.length ? normalizeBlocks(item.blocks) : starter), [item.blocks, starter])
+
+  const editable = schema.properties.filter(p => !READONLY_TYPES.includes(p.type))
+  const computed = schema.properties.filter(p => READONLY_TYPES.includes(p.type))
+
+  function saveTemplate() {
+    const defaults = Object.fromEntries(editable
+      .filter(p => p.type !== 'title' && item.properties[p.id])
+      .map(p => [p.id, item.properties[p.id]]))
+    onSaveTemplate(createTemplate(getItemTitle(item, schema.properties), defaults, blocksToText(blocks).trim() ? blocks : []))
+    toast.success('Modelo salvo nesta estante.')
   }
 
   return (
-    <div className="flex items-start gap-3 min-h-[32px]">
-      {/* Label */}
-      <div className="flex items-center gap-1.5 w-36 flex-shrink-0 pt-0.5">
-        <span className="text-xs">{typeLabels[prop.type] ?? '•'}</span>
-        <span className="text-xs truncate" style={{ color: '#6B4C3B' }}>{prop.name}</span>
+    <Modal onClose={onClose}>
+      <div
+        className={`papel bg-card w-full rounded-xl shadow-2xl overflow-hidden flex flex-col border-2 border-borda ${expanded ? 'h-full max-w-5xl' : 'max-w-[720px] max-h-[86vh]'}`}
+      >
+        <div className="flex items-center justify-between gap-2 px-5 py-3 border-b border-ouro bg-card-hover shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-lg">{schema.icon ?? '🗂️'}</span>
+            <span className="font-serif text-base truncate text-texto">{getItemTitle(item, schema.properties)}</span>
+            {saving && <span className="text-xs font-sans text-texto-suave shrink-0">Salvando…</span>}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {confirming
+              ? (
+                <>
+                  <button type="button" autoFocus onClick={onDelete} className="text-xs font-sans px-2 py-1 rounded bg-vermelho text-white">Mover para a lixeira</button>
+                  <button type="button" onClick={() => setConfirming(false)} className="text-xs font-sans px-2 py-1 text-texto-suave">Cancelar</button>
+                </>
+              )
+              : (
+                <>
+                  <HeaderButton icon={Layers} label="Salvar como modelo" onClick={saveTemplate} />
+                  <HeaderButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? 'Reduzir' : 'Ampliar'} onClick={() => setExpanded(e => !e)} />
+                  <HeaderButton icon={Trash2} label="Excluir item" onClick={() => setConfirming(true)} />
+                </>
+              )}
+            <HeaderButton icon={X} label="Fechar" onClick={onClose} />
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto">
+          <div className="border-b border-ouro/60">
+            <button type="button" onClick={() => setPropsOpen(o => !o)} aria-expanded={propsOpen} className="w-full flex items-center gap-2 px-5 py-2.5 text-destaque hover:bg-black/5">
+              {propsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span className="text-xs font-sans font-semibold tracking-wide">PROPRIEDADES</span>
+            </button>
+            {propsOpen && (
+              <div className="px-5 pb-4 flex flex-col gap-2">
+                {editable.map(p => (
+                  <PropRow key={p.id} prop={p}>
+                    <PropertyCell item={item} prop={p} relatedData={relatedData} onChange={v => onUpdateProp(p.id, v)} />
+                  </PropRow>
+                ))}
+                {computed.length > 0 && <p className="pt-1 text-[11px] font-sans tracking-wide text-texto-suave">CALCULADAS E AUTOMÁTICAS</p>}
+                {computed.map(p => <PropRow key={p.id} prop={p}><PropertyCell item={item} prop={p} relatedData={relatedData} /></PropRow>)}
+              </div>
+            )}
+          </div>
+
+          <div className="px-14 max-sm:px-11 py-5">
+            <BlockEditor blocks={blocks} onChange={onUpdateBlocks} />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between px-5 py-2.5 border-t border-ouro bg-card-hover shrink-0">
+          <span className="text-xs font-sans text-texto-suave">{item.createdAt ? `Criado em ${formatDateBR(item.createdAt)}` : ''}</span>
+          <button type="button" onClick={onClose} className="btn-primario py-1.5">Concluído</button>
+        </div>
       </div>
-      {/* Valor */}
-      <div className="flex-1 min-w-0">
-        {children}
-      </div>
-    </div>
+    </Modal>
   )
 }

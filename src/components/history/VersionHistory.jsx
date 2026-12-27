@@ -1,29 +1,21 @@
 /**
  * VersionHistory.jsx — Fase 5
  *
- * Histórico de versões local (sem backend).
- * As versões vivem em memória (NavigationContext) e são perdidas ao fechar a aba.
- * Para versões persistentes entre sessões, usamos IndexedDB via idb-keyval (opcional).
- *
- * Features:
- *  - Lista versões mais recentes de uma página
- *  - Preview dos blocos de cada versão
- *  - Restaurar versão (substitui os blocos atuais)
- *  - Nomeação automática por timestamp
- *
- * Integra-se ao useAutoSave do editor:
- *   a cada salvamento no Drive, chama saveVersion(pageId, blocks)
+ * Histórico de versões guardado neste navegador (IndexedDB), até 30 por
+ * página. Quem salva é o PageEditor: ao começar a editar, no máximo uma vez
+ * a cada 5 minutos, no Ctrl+S e antes de restaurar uma versão.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Clock, RotateCcw, X, ChevronDown, ChevronRight, History } from 'lucide-react'
+import { blockToText } from '../../lib/blocks.js'
 import { useNavigation } from '../../contexts/NavigationContext.jsx'
 
 const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
   destaque:   '#8B4513',
@@ -40,9 +32,7 @@ function BlockSummary({ blocks = [] }) {
   return (
     <div className="space-y-0.5">
       {preview.map(b => {
-        const content = b.content ||
-          (b.segments?.map(s => s.text).join('')) ||
-          ''
+        const content = blockToText(b)
         const label = {
           h1: '# ', h2: '## ', h3: '### ',
           bullet: '• ', numbered: '1. ',
@@ -74,7 +64,7 @@ function BlockSummary({ blocks = [] }) {
 
 function VersionRow({ version, isActive, onExpand, expanded, onRestore }) {
   const date = new Date(version.timestamp)
-  const label = version.label || date.toLocaleString('pt-BR')
+  const label = version.label || 'Salvamento automático'
 
   return (
     <div
@@ -89,7 +79,7 @@ function VersionRow({ version, isActive, onExpand, expanded, onRestore }) {
         className="flex items-center gap-2 px-3 py-2.5 cursor-pointer"
         onClick={onExpand}
       >
-        <Clock size={13} style={{ color: T.textoSuave, shrink: 0 }} />
+        <Clock size={13} style={{ color: T.textoSuave, flexShrink: 0 }} />
         <div className="flex-1 min-w-0">
           <p className="text-sm font-serif truncate" style={{ color: T.card }}>
             {label}
@@ -146,14 +136,19 @@ function VersionRow({ version, isActive, onExpand, expanded, onRestore }) {
 // ─── VersionHistoryPanel ──────────────────────────────────────────
 
 export default function VersionHistoryPanel({ pageId, currentBlocks, onRestore, onClose }) {
-  const { getVersions } = useNavigation()
+  const { getVersions, versionsTick } = useNavigation()
   const [expandedId, setExpandedId] = useState(null)
+  const [versions, setVersions]     = useState([])
 
-  const versions = getVersions(pageId)
+  useEffect(() => {
+    let alive = true
+    getVersions(pageId).then(list => { if (alive) setVersions(list) })
+    return () => { alive = false }
+  }, [pageId, getVersions, versionsTick])
 
   function handleRestore(version) {
     if (!window.confirm(
-      `Restaurar para a versão de ${new Date(version.timestamp).toLocaleString('pt-BR')}?\n\nO conteúdo atual será substituído.`
+      `Restaurar para a versão de ${new Date(version.timestamp).toLocaleString('pt-BR')}?\n\nO conteúdo atual fica guardado no histórico.`
     )) return
     onRestore(version.blocks)
     onClose()
@@ -187,8 +182,8 @@ export default function VersionHistoryPanel({ pageId, currentBlocks, onRestore, 
       {/* Info */}
       <div className="px-4 py-2" style={{ borderBottom: `1px solid ${T.borda}` }}>
         <p className="text-xs leading-relaxed" style={{ color: T.textoSuave }}>
-          As versões são salvas automaticamente a cada salvamento no Drive.
-          As versões ficam em memória e são apagadas ao fechar a aba.
+          Uma versão é guardada a cada 5 minutos de edição e quando você usa Ctrl+S.
+          Elas ficam só neste navegador.
         </p>
       </div>
 
@@ -200,7 +195,7 @@ export default function VersionHistoryPanel({ pageId, currentBlocks, onRestore, 
             <p className="text-sm font-serif text-center" style={{ color: T.textoSuave }}>
               Nenhuma versão salva ainda.
               <br />
-              <span style={{ opacity: 0.6 }}>Versões aparecem após o primeiro salvamento.</span>
+              <span style={{ opacity: 0.6 }}>Elas aparecem quando você edita a página.</span>
             </p>
           </div>
         ) : (
@@ -235,24 +230,4 @@ export default function VersionHistoryPanel({ pageId, currentBlocks, onRestore, 
       </div>
     </div>
   )
-}
-
-// ─── useVersionAutoSave — hook para salvar versão ao salvar no Drive ─
-
-/**
- * Use dentro do PageEditor, chamando saveVersion após cada save bem-sucedido no Drive.
- *
- * Exemplo de uso:
- *   const { onSaved } = useVersionAutoSave(pageId, blocks)
- *   // Após drive.updateFile(...):
- *   onSaved()
- */
-export function useVersionAutoSave(pageId) {
-  const { saveVersion } = useNavigation()
-
-  function onSaved(blocks, label = '') {
-    saveVersion(pageId, blocks, label)
-  }
-
-  return { onSaved }
 }

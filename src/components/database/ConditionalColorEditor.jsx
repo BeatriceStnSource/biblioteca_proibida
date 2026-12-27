@@ -4,7 +4,7 @@
  * Painel para configurar regras de coloração condicional de uma view.
  * Cada regra define: propriedade + operador + valor → cor de fundo da linha/card.
  *
- * Integração: renderizado dentro do DatabaseToolbar → modal de configuração de view.
+ * As condições são as mesmas dos filtros (lib/filters.js).
  *
  * Props:
  *   rules     — array de regras do view.conditionalColors
@@ -14,54 +14,9 @@
 
 import { useState } from 'react'
 import { Plus, Trash2, ChevronDown } from 'lucide-react'
-import {
-  PROPERTY_TYPES,
-  CONDITIONAL_ROW_COLORS,
-  TAG_COLORS,
-} from '../../lib/constants.js'
-
-// ─── Operadores por tipo de propriedade ──────────────────────────
-
-const OPERATORS_BY_TYPE = {
-  [PROPERTY_TYPES.TITLE]:    [
-    { v: 'contains', l: 'contém' }, { v: 'not_contains', l: 'não contém' },
-    { v: 'is', l: 'é' }, { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-  [PROPERTY_TYPES.TEXT]:     [
-    { v: 'contains', l: 'contém' }, { v: 'not_contains', l: 'não contém' },
-    { v: 'is', l: 'é' }, { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-  [PROPERTY_TYPES.NUMBER]:   [
-    { v: 'eq', l: '=' }, { v: 'neq', l: '≠' },
-    { v: 'gt', l: '>' }, { v: 'lt', l: '<' }, { v: 'gte', l: '≥' }, { v: 'lte', l: '≤' },
-    { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-  [PROPERTY_TYPES.SELECT]:   [
-    { v: 'is', l: 'é' }, { v: 'is_not', l: 'não é' },
-    { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-  [PROPERTY_TYPES.STATUS]:   [
-    { v: 'is', l: 'é' }, { v: 'is_not', l: 'não é' },
-    { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-  [PROPERTY_TYPES.CHECKBOX]: [
-    { v: 'is_checked', l: 'está marcado' }, { v: 'is_not_checked', l: 'não está marcado' },
-  ],
-  [PROPERTY_TYPES.DATE]:     [
-    { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-    { v: 'is_today', l: 'é hoje' }, { v: 'is_past', l: 'está no passado' }, { v: 'is_future', l: 'está no futuro' },
-    { v: 'before', l: 'é antes de' }, { v: 'after', l: 'é depois de' },
-  ],
-  [PROPERTY_TYPES.FORMULA]:  [
-    { v: 'is', l: 'é' }, { v: 'contains', l: 'contém' },
-    { v: 'is_empty', l: 'está vazio' }, { v: 'is_not_empty', l: 'não está vazio' },
-  ],
-}
-
-const VALUE_LESS_OPERATORS = new Set([
-  'is_empty', 'is_not_empty', 'is_checked', 'is_not_checked',
-  'is_today', 'is_past', 'is_future',
-])
+import { PROPERTY_TYPES, CONDITIONAL_ROW_COLORS } from '../../lib/constants.js'
+import { OPERATORS_BY_TYPE, defaultOperator, operatorNeedsValue } from '../../lib/filters.js'
+import FilterValueInput from './FilterValueInput.jsx'
 
 // ─── Componente principal ─────────────────────────────────────────
 
@@ -70,14 +25,13 @@ export default function ConditionalColorEditor({ rules = [], schema, onChange })
   function addRule() {
     const firstProp = schema.properties.find(p => p.type !== PROPERTY_TYPES.TITLE && OPERATORS_BY_TYPE[p.type])
                     ?? schema.properties[0]
-    const operators = firstProp ? (OPERATORS_BY_TYPE[firstProp.type] ?? []) : []
 
     onChange([
       ...rules,
       {
         id:         crypto.randomUUID(),
         propertyId: firstProp?.id ?? null,
-        operator:   operators[0]?.v ?? 'is',
+        operator:   defaultOperator(firstProp),
         value:      '',
         colorId:    CONDITIONAL_ROW_COLORS[0].id,
         useFormula: false,
@@ -97,7 +51,7 @@ export default function ConditionalColorEditor({ rules = [], schema, onChange })
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold tracking-wide" style={{ color: '#6B4C3B' }}>
+        <span className="text-xs font-semibold tracking-wide" style={{ color: 'var(--suave)' }}>
           COLORAÇÃO CONDICIONAL
         </span>
         <button
@@ -110,7 +64,7 @@ export default function ConditionalColorEditor({ rules = [], schema, onChange })
       </div>
 
       {rules.length === 0 && (
-        <p className="text-xs text-center py-4" style={{ color: '#5C3D1E' }}>
+        <p className="text-xs text-center py-4" style={{ color: 'var(--apagado)' }}>
           Nenhuma regra. Clique em "Adicionar regra" para colorir linhas automaticamente.
         </p>
       )}
@@ -133,13 +87,12 @@ export default function ConditionalColorEditor({ rules = [], schema, onChange })
 function RuleRow({ rule, schema, onUpdate, onRemove }) {
   const prop     = schema.properties.find(p => p.id === rule.propertyId)
   const operators = prop ? (OPERATORS_BY_TYPE[prop.type] ?? []) : []
-  const needsValue = !VALUE_LESS_OPERATORS.has(rule.operator)
+  const needsValue = operatorNeedsValue(rule.operator)
 
   // Quando a propriedade muda, resetar operador e valor
   function handlePropChange(propId) {
     const newProp = schema.properties.find(p => p.id === propId)
-    const ops = newProp ? (OPERATORS_BY_TYPE[newProp.type] ?? []) : []
-    onUpdate({ propertyId: propId, operator: ops[0]?.v ?? 'is', value: '' })
+    onUpdate({ propertyId: propId, operator: defaultOperator(newProp), value: '' })
   }
 
   const colorDef = CONDITIONAL_ROW_COLORS.find(c => c.id === rule.colorId) ?? CONDITIONAL_ROW_COLORS[0]
@@ -156,14 +109,14 @@ function RuleRow({ rule, schema, onUpdate, onRemove }) {
           style={{
             borderColor: '#5C3D1E',
             background: rule.useFormula ? '#8B4513' : 'transparent',
-            color: rule.useFormula ? '#F5EDD6' : '#6B4C3B',
+            color: rule.useFormula ? '#F5EDD6' : 'var(--suave)',
           }}>
           Fórmula
         </button>
         <div className="flex-1" />
         {/* Seletor de cor */}
         <ColorPicker colorId={rule.colorId} onChange={c => onUpdate({ colorId: c })} />
-        <button onClick={onRemove} className="p-1 rounded hover:bg-white/10 transition-colors" style={{ color: '#6B4C3B' }}>
+        <button onClick={onRemove} className="p-1 rounded hover:bg-white/10 transition-colors" style={{ color: 'var(--suave)' }}>
           <Trash2 size={13} />
         </button>
       </div>
@@ -201,7 +154,7 @@ function RuleRow({ rule, schema, onUpdate, onRemove }) {
 
           {/* Valor */}
           {needsValue && (
-            <ValueInput prop={prop} value={rule.value} onChange={v => onUpdate({ value: v })} />
+            <FilterValueInput prop={prop} value={rule.value} onChange={v => onUpdate({ value: v })} />
           )}
         </div>
       )}
@@ -212,49 +165,6 @@ function RuleRow({ rule, schema, onUpdate, onRemove }) {
         Prévia da cor — {colorDef.label}
       </div>
     </div>
-  )
-}
-
-// ─── ValueInput ───────────────────────────────────────────────────
-
-function ValueInput({ prop, value, onChange }) {
-  if (!prop) return null
-
-  if (prop.type === PROPERTY_TYPES.SELECT || prop.type === PROPERTY_TYPES.STATUS) {
-    return (
-      <select value={value ?? ''} onChange={e => onChange(e.target.value)}
-              className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
-              style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
-        <option value="">— selecione —</option>
-        {(prop.options ?? []).map(opt => (
-          <option key={opt.id} value={opt.id}>{opt.name}</option>
-        ))}
-      </select>
-    )
-  }
-
-  if (prop.type === PROPERTY_TYPES.DATE) {
-    return (
-      <input type="date" value={value ?? ''} onChange={e => onChange(e.target.value)}
-             className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
-             style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
-    )
-  }
-
-  if (prop.type === PROPERTY_TYPES.NUMBER) {
-    return (
-      <input type="number" value={value ?? ''} onChange={e => onChange(e.target.value)}
-             placeholder="0"
-             className="text-xs bg-transparent border rounded px-2 py-1 outline-none w-24"
-             style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
-    )
-  }
-
-  return (
-    <input type="text" value={value ?? ''} onChange={e => onChange(e.target.value)}
-           placeholder="valor"
-           className="text-xs bg-transparent border rounded px-2 py-1 outline-none"
-           style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
   )
 }
 

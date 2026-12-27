@@ -157,9 +157,10 @@ export const ROLLUP_FUNCTIONS = [
 
 // ─── Performance ──────────────────────────────────────────────────
 
-export const AUTOSAVE_DEBOUNCE_MS = 1500
-export const MAX_VERSIONS         = 30
-export const DRIVE_PAGE_SIZE      = 50
+export const AUTOSAVE_DEBOUNCE_MS  = 1500
+export const MAX_VERSIONS          = 30
+export const VERSION_INTERVAL_MS   = 5 * 60_000  // no máximo um snapshot automático a cada 5min
+export const DRIVE_CONCURRENCY     = 8           // leituras simultâneas no Drive
 
 // ─── Colaboração (Fase 6) — polling no Drive, sem backend ─────────
 

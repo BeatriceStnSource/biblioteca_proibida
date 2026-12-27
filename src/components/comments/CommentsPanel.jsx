@@ -3,12 +3,10 @@
  *
  * Painel lateral de comentários de uma página.
  * Suporta:
- *  - Comentários em página (thread geral)
- *  - Comentários em bloco específico
- *  - Comentários em seleção de texto
+ *  - Comentários na página ou em um bloco (menu ⠿ do bloco)
  *  - Respostas (threading)
  *  - Resolver / reabrir comentário
- *  - Deletar próprio comentário
+ *  - Excluir o próprio comentário
  *  - Filtrar: abertos / resolvidos / todos
  *
  * Polling automático via CollaborationContext (30s).
@@ -20,6 +18,7 @@ import {
   X, MessageSquare, Check, RotateCcw, Trash2,
   ChevronDown, ChevronUp, Send, RefreshCw,
 } from 'lucide-react'
+import { useToast } from '../ui/Toast.jsx'
 import { useCollaboration } from '../../contexts/CollaborationContext.jsx'
 
 // ─── Cores ────────────────────────────────────────────────────────
@@ -28,7 +27,7 @@ const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   destaque:   '#8B4513',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
@@ -50,6 +49,7 @@ function Avatar({ name, avatarUrl, size = 28 }) {
       <img
         src={avatarUrl}
         alt={name}
+        referrerPolicy="no-referrer"
         className="rounded-full object-cover shrink-0"
         style={{ width: size, height: size }}
       />
@@ -83,6 +83,7 @@ function relativeTime(iso) {
 
 function CommentInput({ placeholder = 'Adicionar comentário…', onSubmit, autoFocus }) {
   const [text, setText] = useState('')
+  const toast = useToast()
   const { savingComment } = useCollaboration()
   const textareaRef = useRef(null)
 
@@ -99,9 +100,13 @@ function CommentInput({ placeholder = 'Adicionar comentário…', onSubmit, auto
 
   async function handleSubmit() {
     const trimmed = text.trim()
-    if (!trimmed) return
-    await onSubmit(trimmed)
-    setText('')
+    if (!trimmed || savingComment) return
+    try {
+      await onSubmit(trimmed)
+      setText('')
+    } catch {
+      toast.error('Não foi possível enviar o comentário. O texto continua na caixa.')
+    }
   }
 
   return (
@@ -137,7 +142,7 @@ function CommentInput({ placeholder = 'Adicionar comentário…', onSubmit, auto
 
 // ─── ReplyThread ──────────────────────────────────────────────────
 
-function ReplyThread({ pageId, comment, currentUserId }) {
+function ReplyThread({ pageId, comment }) {
   const { replyToComment } = useCollaboration()
   const [showReplyBox, setShowReplyBox] = useState(false)
   const [showReplies,  setShowReplies]  = useState(true)
@@ -174,7 +179,7 @@ function ReplyThread({ pageId, comment, currentUserId }) {
                         {relativeTime(reply.createdAt)}
                       </span>
                     </div>
-                    <p className="text-sm font-serif mt-0.5" style={{ color: T.card, lineHeight: '1.5' }}>
+                    <p className="text-sm font-serif mt-0.5 whitespace-pre-wrap break-words" style={{ color: T.card, lineHeight: '1.5' }}>
                       {reply.text}
                     </p>
                   </div>
@@ -222,6 +227,7 @@ function ReplyThread({ pageId, comment, currentUserId }) {
 function CommentCard({ comment, pageId, currentUserId }) {
   const { resolveComment, deleteComment } = useCollaboration()
   const [resolving, setResolving] = useState(false)
+  const toast = useToast()
 
   const isOwn     = comment.author?.id === currentUserId
   const isResolved = comment.resolved
@@ -229,13 +235,14 @@ function CommentCard({ comment, pageId, currentUserId }) {
   async function handleResolve() {
     setResolving(true)
     try { await resolveComment(pageId, comment.id, !isResolved) }
+    catch { toast.error('Não foi possível atualizar o comentário.') }
     finally { setResolving(false) }
   }
 
   // Badge de alvo do comentário
   const targetBadge = {
     page:      null,
-    block:     '📦 Bloco',
+    block:     `¶ ${comment.selectedText?.slice(0, 60) || 'Bloco'}`,
     selection: `💬 "${comment.selectedText?.slice(0, 30)}${comment.selectedText?.length > 30 ? '…' : ''}"`,
   }[comment.targetType]
 
@@ -270,7 +277,7 @@ function CommentCard({ comment, pageId, currentUserId }) {
               {relativeTime(comment.createdAt)}
             </span>
           </div>
-          <p className="text-sm font-serif mt-1" style={{ color: isResolved ? T.textoSuave : T.card, lineHeight: '1.6' }}>
+          <p className="text-sm font-serif mt-1 whitespace-pre-wrap break-words" style={{ color: isResolved ? T.textoSuave : T.card, lineHeight: '1.6' }}>
             {comment.text}
           </p>
         </div>
@@ -291,13 +298,17 @@ function CommentCard({ comment, pageId, currentUserId }) {
 
         {isOwn && (
           <button
-            onClick={() => deleteComment(pageId, comment.id)}
+            onClick={() => {
+              if (window.confirm('Excluir este comentário e suas respostas?')) {
+                deleteComment(pageId, comment.id).catch(() => toast.error('Não foi possível excluir o comentário.'))
+              }
+            }}
             className="flex items-center gap-1 text-xs hover:opacity-80 transition-opacity"
             style={{ color: T.erro }}
-            title="Deletar comentário"
+            title="Excluir comentário"
           >
             <Trash2 size={11} />
-            Deletar
+            Excluir
           </button>
         )}
 
@@ -311,7 +322,7 @@ function CommentCard({ comment, pageId, currentUserId }) {
       {/* Respostas */}
       {!isResolved && (
         <div className="mt-2 ml-9">
-          <ReplyThread pageId={pageId} comment={comment} currentUserId={currentUserId} />
+          <ReplyThread pageId={pageId} comment={comment} />
         </div>
       )}
     </div>
@@ -320,7 +331,7 @@ function CommentCard({ comment, pageId, currentUserId }) {
 
 // ─── CommentsPanel ────────────────────────────────────────────────
 
-export default function CommentsPanel({ pageId, currentUser, onClose }) {
+export default function CommentsPanel({ pageId, currentUser, target, onClearTarget, onClose }) {
   const {
     getComments,
     loadComments,
@@ -330,7 +341,7 @@ export default function CommentsPanel({ pageId, currentUser, onClose }) {
 
   const [filter, setFilter] = useState('open')   // 'open' | 'resolved' | 'all'
 
-  const comments = getComments(pageId, { includeResolved: filter !== 'open' })
+  const comments = getComments(pageId)
   const visible  = filter === 'resolved'
     ? comments.filter(c => c.resolved)
     : filter === 'open'
@@ -408,9 +419,22 @@ export default function CommentsPanel({ pageId, currentUser, onClose }) {
 
       {/* Novo comentário na página */}
       <div className="px-4 py-3 shrink-0" style={{ borderBottom: `1px solid ${T.borda}` }}>
+        {target && (
+          <p className="flex items-center gap-2 text-xs font-serif mb-2 px-2 py-1 rounded-md" style={{ background: `${T.ouro}22`, color: T.ouro }}>
+            <span className="truncate flex-1">¶ {target.text || 'Bloco sem texto'}</span>
+            <button onClick={onClearTarget} title="Comentar na página toda" aria-label="Comentar na página toda"><X size={11} /></button>
+          </p>
+        )}
         <CommentInput
-          placeholder="Comentar nesta página… (Enter para enviar)"
-          onSubmit={text => addComment(pageId, { text, targetType: 'page' })}
+          key={target?.blockId ?? 'page'}
+          autoFocus={Boolean(target)}
+          placeholder={target ? 'Comentar neste bloco…' : 'Comentar nesta página…'}
+          onSubmit={async text => {
+            await addComment(pageId, target
+              ? { text, targetType: 'block', targetId: target.blockId, selectedText: target.text }
+              : { text })
+            onClearTarget()
+          }}
         />
       </div>
 
@@ -445,57 +469,4 @@ export default function CommentsPanel({ pageId, currentUser, onClose }) {
       </div>
     </div>
   )
-}
-
-// ─── BlockCommentButton — botão inline num bloco ──────────────────
-
-/**
- * Botão que aparece no hover de um bloco para adicionar comentário.
- * Integrar no componente Block existente na margem esquerda.
- *
- * Uso:
- *   <BlockCommentButton pageId={pageId} blockId={block.id} />
- */
-export function BlockCommentButton({ pageId, blockId, onOpenPanel }) {
-  const { getBlockCommentCount, addComment } = useCollaboration()
-  const count = getBlockCommentCount(pageId, blockId)
-
-  function handleClick(e) {
-    e.stopPropagation()
-    onOpenPanel?.()
-  }
-
-  return (
-    <button
-      onClick={handleClick}
-      title="Comentar neste bloco"
-      className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition-colors hover:bg-white/10"
-      style={{ color: count > 0 ? T.ouro : T.textoSuave }}
-    >
-      <MessageSquare size={12} />
-      {count > 0 && <span>{count}</span>}
-    </button>
-  )
-}
-
-// ─── useBlockComment — hook para adicionar comentário num bloco ───
-
-/**
- * Retorna uma função para adicionar comentário a um bloco,
- * e o count de comentários abertos daquele bloco.
- */
-export function useBlockComment(pageId, blockId) {
-  const { addComment, getBlockCommentCount } = useCollaboration()
-
-  const count = getBlockCommentCount(pageId, blockId)
-
-  function addBlockComment(text) {
-    return addComment(pageId, { text, targetType: 'block', targetId: blockId })
-  }
-
-  function addSelectionComment(text, selectedText) {
-    return addComment(pageId, { text, targetType: 'selection', targetId: blockId, selectedText })
-  }
-
-  return { count, addBlockComment, addSelectionComment }
 }

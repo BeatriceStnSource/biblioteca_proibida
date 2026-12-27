@@ -12,7 +12,7 @@ import { ChevronRight, BookOpen } from 'lucide-react'
 import { useNavigation } from '../../contexts/NavigationContext.jsx'
 
 const T = {
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   ouro:       '#C9A84C',
   card:       '#F5EDD6',
   borda:      '#5C3D1E',
@@ -20,14 +20,13 @@ const T = {
 }
 
 export default function Breadcrumb({ libraryTitle = '📚 Biblioteca' }) {
-  const { breadcrumb, navigateTo } = useNavigation()
+  const { breadcrumb, openPage, openLibrary } = useNavigation()
 
   return (
     <nav
       className="flex items-center gap-1 px-4 py-2 text-xs font-serif overflow-x-auto"
       style={{
         background: T.fundo,
-        borderBottom: `1px solid ${T.borda}`,
         scrollbarWidth: 'none',
         minHeight: 36,
       }}
@@ -35,7 +34,7 @@ export default function Breadcrumb({ libraryTitle = '📚 Biblioteca' }) {
     >
       {/* Raiz: nome da biblioteca */}
       <button
-        onClick={() => navigateTo(null)}
+        onClick={() => openLibrary()}
         className="flex items-center gap-1 shrink-0 hover:opacity-80 transition-opacity"
         style={{ color: T.textoSuave }}
       >
@@ -61,7 +60,7 @@ export default function Breadcrumb({ libraryTitle = '📚 Biblioteca' }) {
               </span>
             ) : (
               <button
-                onClick={() => navigateTo(page.id)}
+                onClick={() => openPage(page.id)}
                 className="hover:opacity-80 transition-opacity truncate max-w-[160px]"
                 style={{ color: T.card }}
                 title={page.title}

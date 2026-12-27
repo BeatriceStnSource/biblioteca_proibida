@@ -16,13 +16,19 @@
  */
 
 import {
-  listFiles, readFile, createFile, updateFile, deleteFile, createFolder,
+  listFiles, listFolders, readFile, createFile, updateFile, trashFile,
+  createFolder, ensureFolder, mapLimit,
 } from './drive.js'
 import {
-  DRIVE_FILE_NAMES, DRIVE_FOLDER_NAMES,
-  PROPERTY_TYPES, VIEW_TYPES, TAG_COLORS,
+  DRIVE_FILE_NAMES, DRIVE_FOLDER_NAMES, DRIVE_CONCURRENCY,
+  PROPERTY_TYPES, VIEW_TYPES,
 } from './constants.js'
 import { evaluateFormula, evaluateRollup } from './formula.js'
+import { testFilter } from './filters.js'
+import { parseDate } from './dates.js'
+import { getPropValue, isEmptyValue, sortKey } from './propValue.js'
+
+export { getItemTitle, formatPropertyValue, getPropValue } from './propValue.js'
 
 // ─── Schema factories ─────────────────────────────────────────────
 
@@ -151,312 +157,150 @@ export function createTemplate(name, defaultProperties = {}, blocks = []) {
 
 // ─── Operações de Database no Drive ──────────────────────────────
 
-async function ensureDatabasesFolder(libraryId) {
-  const files = await listFiles(libraryId)
-  let dbsFolder = files.find(f => f.name === DRIVE_FOLDER_NAMES.DATABASES)
-  if (!dbsFolder) {
-    dbsFolder = await createFolder(libraryId, DRIVE_FOLDER_NAMES.DATABASES)
-  }
-  return dbsFolder.id
-}
-
-export async function listDatabases(libraryId) {
-  const dbsFolderId = await ensureDatabasesFolder(libraryId)
-  const dbFolders = await listFiles(dbsFolderId)
-
-  const databases = await Promise.all(
-    dbFolders
-      .filter(f => f.mimeType === 'application/vnd.google-apps.folder')
-      .map(async folder => {
-        try {
-          const folderFiles = await listFiles(folder.id)
-          const schemaFile = folderFiles.find(f => f.name === DRIVE_FILE_NAMES.SCHEMA)
-          if (!schemaFile) return null
-          const schema = await readFile(schemaFile.id)
-          return { folderId: folder.id, schemaFileId: schemaFile.id, schema }
-        } catch {
-          return null
-        }
-      })
-  )
-
+/** Lê todas as estantes da biblioteca: [{ folderId, schemaFileId, schema, itemCount }] */
+export async function listDatabases(dbsFolderId) {
+  const folders = await listFolders(dbsFolderId)
+  const databases = await mapLimit(folders, DRIVE_CONCURRENCY, async folder => {
+    try {
+      const files = await listFiles(folder.id)
+      const schemaFile = files.find(f => f.name === DRIVE_FILE_NAMES.SCHEMA)
+      if (!schemaFile) return null
+      return {
+        folderId:     folder.id,
+        schemaFileId: schemaFile.id,
+        schema:       await readFile(schemaFile.id),
+        itemCount:    files.filter(isItemFile).length,
+      }
+    } catch (err) {
+      console.error('[Database] Estante ilegível:', folder.name, err)
+      return null
+    }
+  })
   return databases.filter(Boolean)
 }
 
+const isItemFile = f => f.name !== DRIVE_FILE_NAMES.SCHEMA && f.mimeType === 'application/json'
+
 export async function createDatabase(libraryId, options = {}) {
-  const dbsFolderId = await ensureDatabasesFolder(libraryId)
+  const dbsFolderId = await ensureFolder(libraryId, DRIVE_FOLDER_NAMES.DATABASES)
   const schema = createDatabaseSchema(options)
   const dbFolder = await createFolder(dbsFolderId, schema.id)
   const schemaFile = await createFile(dbFolder.id, DRIVE_FILE_NAMES.SCHEMA, schema)
-  return { folderId: dbFolder.id, schemaFileId: schemaFile.id, schema }
+  return { folderId: dbFolder.id, schemaFileId: schemaFile.id, schema, itemCount: 0 }
 }
 
 export async function updateDatabaseSchema(schemaFileId, schema) {
-  const updated = { ...schema, updatedAt: new Date().toISOString() }
-  await updateFile(schemaFileId, updated)
-  return updated
+  await updateFile(schemaFileId, { ...schema, updatedAt: new Date().toISOString() })
 }
 
 export async function listDatabaseItems(dbFolderId) {
-  const files = await listFiles(dbFolderId, 'application/json')
-  const itemFiles = files.filter(f => f.name !== DRIVE_FILE_NAMES.SCHEMA)
-
-  const items = await Promise.all(
-    itemFiles.map(async f => {
-      try {
-        const data = await readFile(f.id)
-        return { ...data, _fileId: f.id }
-      } catch {
-        return null
-      }
-    })
-  )
-
-  return items.filter(Boolean)
-}
-
-/**
- * Cria um item novo — atribui unique_id se houver propriedade do tipo.
- * Retorna { item, schemaAtualizado } pois o contador _nextUniqueId muda.
- */
-export async function createDatabaseItem_drive(dbFolderId, schema, initialProps = {}) {
-  let updatedSchema = schema
-  const finalProps = { ...initialProps }
-
-  // Atribuir unique_id automaticamente
-  const uniqueProp = schema.properties.find(p => p.type === PROPERTY_TYPES.UNIQUE_ID)
-  if (uniqueProp && !finalProps[uniqueProp.id]) {
-    const counter = schema._nextUniqueId ?? 1
-    const prefix  = uniqueProp.prefix ? `${uniqueProp.prefix}-` : ''
-    finalProps[uniqueProp.id] = {
-      type:  PROPERTY_TYPES.UNIQUE_ID,
-      value: `${prefix}${String(counter).padStart(3, '0')}`,
+  const files = (await listFiles(dbFolderId, 'application/json')).filter(isItemFile)
+  const items = await mapLimit(files, DRIVE_CONCURRENCY, async f => {
+    try {
+      return { ...(await readFile(f.id)), _fileId: f.id }
+    } catch (err) {
+      console.error('[Database] Item ilegível:', f.name, err)
+      return null
     }
-    updatedSchema = { ...schema, _nextUniqueId: counter + 1 }
+  })
+  // Ordem estável: a de criação. O Drive devolve por data de edição, o que
+  // fazia as linhas mudarem de lugar a cada alteração.
+  return items
+    .filter(it => it && typeof it === 'object')
+    .map(it => ({ ...it, properties: it.properties ?? {} }))
+    .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+}
+
+/** Próximo ID único: { cell, nextUniqueId } ou null se o schema não usa. */
+export function takeUniqueId(schema) {
+  const prop = schema.properties.find(p => p.type === PROPERTY_TYPES.UNIQUE_ID)
+  if (!prop) return null
+  const counter = schema._nextUniqueId ?? 1
+  const prefix  = prop.prefix ? `${prop.prefix}-` : ''
+  return {
+    propId: prop.id,
+    cell: { type: PROPERTY_TYPES.UNIQUE_ID, value: `${prefix}${String(counter).padStart(3, '0')}` },
+    nextUniqueId: counter + 1,
   }
-
-  const item = createDatabaseItem(schema.id, finalProps)
-  const file = await createFile(dbFolderId, `${item.id}.json`, item)
-  return { item: { ...item, _fileId: file.id }, schema: updatedSchema }
 }
 
-export async function updateDatabaseItem(fileId, item) {
-  const updated = { ...item, updatedAt: new Date().toISOString() }
-  await updateFile(fileId, updated)
-  return updated
+/** Remove campos que só existem em memória antes de gravar. */
+function toStored({ _fileId, _computed, ...item }) {
+  return item
 }
 
-export async function deleteDatabaseItem(fileId) {
-  await deleteFile(fileId)
+export async function createItemFile(dbFolderId, item) {
+  const file = await createFile(dbFolderId, `${item.id}.json`, toStored(item))
+  return { ...item, _fileId: file.id }
 }
 
-// ─── Fórmulas: computar valores derivados ────────────────────────
+export async function updateItemFile(item) {
+  await updateFile(item._fileId, toStored(item))
+}
 
-/**
- * Dado um item e o schema, adiciona ao objeto item os valores
- * calculados das propriedades formula e rollup.
- *
- * Retorna um novo objeto (não muta o original).
- * Os valores calculados ficam em item._computed = { propId: valor }
- */
-export function computeDerivedValues(item, schema, allItems = [], relatedData = {}) {
-  // Guard: item inválido ou sem properties
-  if (!item || typeof item !== 'object' || !item.properties) {
-    return { ...(item ?? {}), _computed: {} }
-  }
+export const deleteItemFile = fileId => trashFile(fileId)
 
+// ─── Valores derivados (fórmulas e rollups) ───────────────────────
+
+/** Devolve o item com _computed = { propId: valor }. */
+export function computeDerivedValues(item, schema, relatedData = {}) {
   const computed = {}
+  const withComputed = { ...item, _computed: computed }
 
+  // Rollups primeiro: fórmulas podem depender deles
+  for (const prop of schema.properties) {
+    if (prop.type !== PROPERTY_TYPES.ROLLUP || !prop.relationPropId) continue
+    const relation = schema.properties.find(p => p.id === prop.relationPropId)
+    const related  = relatedData[relation?.targetDatabaseId]
+    if (related) computed[prop.id] = evaluateRollup(prop, item, related.items, related.schema)
+  }
   for (const prop of schema.properties) {
     if (prop.type === PROPERTY_TYPES.FORMULA) {
-      computed[prop.id] = evaluateFormula(prop.formula, item, schema, allItems)
-    }
-
-    if (prop.type === PROPERTY_TYPES.ROLLUP && prop.relationPropId) {
-      const relDbId = schema.properties.find(p => p.id === prop.relationPropId)?.targetDatabaseId
-      if (relDbId && relatedData[relDbId]) {
-        const { items: relItems, schema: relSchema } = relatedData[relDbId]
-        computed[prop.id] = evaluateRollup(prop, item, schema, relItems, relSchema)
-      }
+      computed[prop.id] = evaluateFormula(prop.formula, withComputed, schema)
     }
   }
-
-  return { ...item, _computed: computed }
+  return withComputed
 }
 
 // ─── Filtros ──────────────────────────────────────────────────────
 
 export function applyFilters(items, filters, properties) {
-  if (!filters || filters.length === 0) return items
+  const active = (filters ?? [])
+    .map(f => ({ filter: f, prop: properties.find(p => p.id === f.propertyId) }))
+    .filter(f => f.prop)
+  if (active.length === 0) return items
 
   return items.filter(item => {
-    const results = filters.map(filter => testFilter(item, filter, properties))
-    return results.reduce((acc, val, i) => {
-      if (i === 0) return val
-      const conj = filters[i].conjunction ?? 'and'
-      return conj === 'or' ? acc || val : acc && val
-    }, true)
-  })
-}
-
-function testFilter(item, filter, properties) {
-  const prop = properties.find(p => p.id === filter.propertyId)
-  if (!prop) return true
-
-  // Suporte a valores computados (formula/rollup)
-  let value
-  if (prop.type === PROPERTY_TYPES.FORMULA || prop.type === PROPERTY_TYPES.ROLLUP) {
-    value = item._computed?.[prop.id] ?? null
-  } else {
-    value = item.properties?.[filter.propertyId]?.value ?? null
-  }
-
-  switch (prop.type) {
-    case PROPERTY_TYPES.TITLE:
-    case PROPERTY_TYPES.TEXT:
-    case PROPERTY_TYPES.URL:
-    case PROPERTY_TYPES.EMAIL:
-    case PROPERTY_TYPES.PHONE:
-    case PROPERTY_TYPES.UNIQUE_ID:
-    case PROPERTY_TYPES.FORMULA:
-      return testText(String(value ?? ''), filter)
-
-    case PROPERTY_TYPES.NUMBER:
-    case PROPERTY_TYPES.ROLLUP:
-      return testNumber(value, filter)
-
-    case PROPERTY_TYPES.SELECT:
-    case PROPERTY_TYPES.STATUS:
-      return testSelect(value, filter)
-
-    case PROPERTY_TYPES.MULTISELECT:
-      return testMultiselect(value, filter)
-
-    case PROPERTY_TYPES.CHECKBOX:
-      return testCheckbox(value, filter)
-
-    case PROPERTY_TYPES.DATE:
-    case PROPERTY_TYPES.CREATED_TIME:
-    case PROPERTY_TYPES.EDITED_TIME:
-      return testDate(value, filter)
-
-    default:
-      return true
-  }
-}
-
-function testText(text, { operator, value }) {
-  const t = String(text).toLowerCase()
-  const v = String(value ?? '').toLowerCase()
-  switch (operator) {
-    case 'is':           return t === v
-    case 'is_not':       return t !== v
-    case 'contains':     return t.includes(v)
-    case 'not_contains': return !t.includes(v)
-    case 'starts_with':  return t.startsWith(v)
-    case 'ends_with':    return t.endsWith(v)
-    case 'is_empty':     return t === ''
-    case 'is_not_empty': return t !== ''
-    default:             return true
-  }
-}
-
-function testNumber(num, { operator, value }) {
-  if (operator === 'is_empty') return num == null || num === ''
-  if (operator === 'is_not_empty') return num != null && num !== ''
-  const n = Number(num)
-  const v = Number(value)
-  switch (operator) {
-    case 'eq':  return n === v
-    case 'neq': return n !== v
-    case 'gt':  return n > v
-    case 'lt':  return n < v
-    case 'gte': return n >= v
-    case 'lte': return n <= v
-    default:    return true
-  }
-}
-
-function testSelect(optionId, { operator, value }) {
-  if (operator === 'is_empty') return !optionId
-  if (operator === 'is_not_empty') return !!optionId
-  if (operator === 'is')     return optionId === value
-  if (operator === 'is_not') return optionId !== value
-  return true
-}
-
-function testMultiselect(optionIds, { operator, value }) {
-  const ids = Array.isArray(optionIds) ? optionIds : []
-  if (operator === 'is_empty') return ids.length === 0
-  if (operator === 'is_not_empty') return ids.length > 0
-  if (operator === 'contains') return ids.includes(value)
-  if (operator === 'not_contains') return !ids.includes(value)
-  return true
-}
-
-function testCheckbox(checked, { operator }) {
-  if (operator === 'is_checked') return Boolean(checked)
-  if (operator === 'is_not_checked') return !checked
-  return true
-}
-
-function testDate(dateStr, { operator, value }) {
-  if (operator === 'is_empty') return !dateStr
-  if (operator === 'is_not_empty') return !!dateStr
-  if (!dateStr) return false
-
-  const d = new Date(dateStr)
-  const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-
-  switch (operator) {
-    case 'is': return d.toDateString() === new Date(value).toDateString()
-    case 'before': return d < new Date(value)
-    case 'after':  return d > new Date(value)
-    case 'is_today': return d.toDateString() === today.toDateString()
-    case 'is_this_week': {
-      const ws = new Date(today); ws.setDate(today.getDate() - today.getDay())
-      const we = new Date(ws);    we.setDate(ws.getDate() + 6)
-      return d >= ws && d <= we
+    let result = null
+    for (const { filter, prop } of active) {
+      const ok = testFilter(item, filter, prop)
+      if (ok === null) continue   // filtro incompleto não interfere
+      if (result === null) result = ok
+      else result = filter.conjunction === 'or' ? result || ok : result && ok
     }
-    case 'is_this_month':
-      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()
-    default: return true
-  }
+    return result ?? true
+  })
 }
 
 // ─── Ordenação ────────────────────────────────────────────────────
 
 export function applySorts(items, sorts, properties) {
-  if (!sorts || sorts.length === 0) return items
+  const active = (sorts ?? [])
+    .map(s => ({ desc: s.direction === 'desc', prop: properties.find(p => p.id === s.propertyId) }))
+    .filter(s => s.prop)
+  if (active.length === 0) return items
 
   return [...items].sort((a, b) => {
-    for (const sort of sorts) {
-      const prop = properties.find(p => p.id === sort.propertyId)
-      if (!prop) continue
-
-      // Suporte a valores computados
-      const isComputed = [PROPERTY_TYPES.FORMULA, PROPERTY_TYPES.ROLLUP].includes(prop.type)
-      const aVal = isComputed
-        ? a._computed?.[sort.propertyId] ?? null
-        : a.properties?.[sort.propertyId]?.value ?? null
-      const bVal = isComputed
-        ? b._computed?.[sort.propertyId] ?? null
-        : b.properties?.[sort.propertyId]?.value ?? null
-
-      let cmp = 0
-
-      if (prop.type === PROPERTY_TYPES.NUMBER || prop.type === PROPERTY_TYPES.ROLLUP) {
-        cmp = (Number(aVal) || 0) - (Number(bVal) || 0)
-      } else if (prop.type === PROPERTY_TYPES.CHECKBOX) {
-        cmp = (Boolean(aVal) ? 1 : 0) - (Boolean(bVal) ? 1 : 0)
-      } else if ([PROPERTY_TYPES.DATE, PROPERTY_TYPES.CREATED_TIME, PROPERTY_TYPES.EDITED_TIME].includes(prop.type)) {
-        cmp = (aVal ? new Date(aVal).getTime() : 0) - (bVal ? new Date(bVal).getTime() : 0)
-      } else {
-        cmp = String(aVal ?? '').localeCompare(String(bVal ?? ''), 'pt-BR')
-      }
-
-      if (cmp !== 0) return sort.direction === 'desc' ? -cmp : cmp
+    for (const { desc, prop } of active) {
+      const ka = sortKey(a, prop)
+      const kb = sortKey(b, prop)
+      if (ka === null && kb === null) continue
+      if (ka === null) return 1    // vazios sempre no fim
+      if (kb === null) return -1
+      const cmp = typeof ka === 'number' && typeof kb === 'number'
+        ? ka - kb
+        : String(ka).localeCompare(String(kb), 'pt-BR', { numeric: true, sensitivity: 'base' })
+      if (cmp !== 0) return desc ? -cmp : cmp
     }
     return 0
   })
@@ -464,147 +308,77 @@ export function applySorts(items, sorts, properties) {
 
 // ─── Agrupamento ─────────────────────────────────────────────────
 
-export function applyGrouping(items, groupByPropId, properties) {
-  if (!groupByPropId) return [{ key: '__all__', label: 'Todos', color: null, items }]
+const EMPTY_KEY = '__empty__'
 
+export function applyGrouping(items, groupByPropId, properties) {
   const prop = properties.find(p => p.id === groupByPropId)
   if (!prop) return [{ key: '__all__', label: 'Todos', color: null, items }]
 
   const groups = new Map()
+  const push = (key, label, color, item) => {
+    if (!groups.has(key)) groups.set(key, { key, label, color, items: [] })
+    if (item) groups.get(key).items.push(item)
+  }
+
+  // Opções aparecem na ordem em que foram definidas, mesmo sem itens
+  const hasOptions = [PROPERTY_TYPES.SELECT, PROPERTY_TYPES.STATUS, PROPERTY_TYPES.MULTISELECT].includes(prop.type)
+  if (hasOptions) (prop.options ?? []).forEach(o => push(o.id, o.name, o.color))
 
   items.forEach(item => {
-    const cell = item.properties?.[groupByPropId]
-    const value = cell?.value
-
-    if (prop.type === PROPERTY_TYPES.SELECT || prop.type === PROPERTY_TYPES.STATUS) {
-      const option = prop.options?.find(o => o.id === value)
-      const key   = option?.id ?? '__empty__'
-      const label = option?.name ?? 'Sem valor'
-      const color = option?.color ?? 'default'
-      if (!groups.has(key)) groups.set(key, { key, label, color, items: [] })
-      groups.get(key).items.push(item)
-    } else if (prop.type === PROPERTY_TYPES.MULTISELECT) {
-      const ids = Array.isArray(value) ? value : []
-      if (ids.length === 0) {
-        if (!groups.has('__empty__')) groups.set('__empty__', { key: '__empty__', label: 'Sem valor', color: 'default', items: [] })
-        groups.get('__empty__').items.push(item)
-      } else {
-        ids.forEach(id => {
-          const option = prop.options?.find(o => o.id === id)
-          const key   = option?.id ?? '__empty__'
-          const label = option?.name ?? 'Sem valor'
-          const color = option?.color ?? 'default'
-          if (!groups.has(key)) groups.set(key, { key, label, color, items: [] })
-          groups.get(key).items.push(item)
-        })
-      }
-    } else if (prop.type === PROPERTY_TYPES.CHECKBOX) {
-      const key   = value ? 'checked' : 'unchecked'
-      const label = value ? 'Marcado' : 'Não marcado'
-      if (!groups.has(key)) groups.set(key, { key, label, color: null, items: [] })
-      groups.get(key).items.push(item)
+    const value = getPropValue(item, prop)
+    if (prop.type === PROPERTY_TYPES.CHECKBOX) {
+      push(value ? 'checked' : 'unchecked', value ? 'Marcado' : 'Não marcado', null, item)
+    } else if (hasOptions) {
+      const known = [value].flat().filter(id => groups.has(id) && id !== EMPTY_KEY)
+      if (known.length === 0) push(EMPTY_KEY, `Sem ${prop.name}`, 'default', item)
+      known.forEach(id => groups.get(id).items.push(item))
+    } else if (isEmptyValue(value)) {
+      push(EMPTY_KEY, `Sem ${prop.name}`, 'default', item)
     } else if (prop.type === PROPERTY_TYPES.DATE) {
-      const key   = value ? value.slice(0, 7) : '__empty__'
-      const label = value
-        ? new Date(value + 'T00:00:00').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
-        : 'Sem data'
-      if (!groups.has(key)) groups.set(key, { key, label, color: null, items: [] })
-      groups.get(key).items.push(item)
+      const label = parseDate(value)?.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }) ?? value
+      push(String(value).slice(0, 7), label, null, item)
     } else {
-      const key   = String(value ?? '__empty__')
-      const label = key === '__empty__' ? 'Sem valor' : key
-      if (!groups.has(key)) groups.set(key, { key, label, color: null, items: [] })
-      groups.get(key).items.push(item)
+      const label = typeof value === 'object' ? value.name ?? '' : String(value)
+      push(label, label, null, item)
     }
   })
 
-  if (groups.size === 0) groups.set('__empty__', { key: '__empty__', label: 'Sem valor', color: 'default', items: [] })
+  const list = Array.from(groups.values())
+  if (prop.type === PROPERTY_TYPES.DATE) list.sort((a, b) => a.key.localeCompare(b.key))
+  // Grupo dos vazios por último
+  return [...list.filter(g => g.key !== EMPTY_KEY), ...list.filter(g => g.key === EMPTY_KEY)]
+}
 
-  return Array.from(groups.values())
+/** Propriedades iniciais de um item criado dentro de um grupo. */
+export function groupDefaults(prop, key) {
+  if (!prop || key == null || key === EMPTY_KEY || key === '__all__') return {}
+  let value = key
+  if (prop.type === PROPERTY_TYPES.CHECKBOX)    value = key === 'checked'
+  if (prop.type === PROPERTY_TYPES.MULTISELECT) value = [key]
+  if (prop.type === PROPERTY_TYPES.DATE)        value = `${key}-01`
+  return { [prop.id]: { type: prop.type, value } }
 }
 
 // ─── Cálculos de rodapé ───────────────────────────────────────────
 
-export function calcFooter(items, propertyId, calcType) {
-  const values = items
-    .map(item => item.properties?.[propertyId]?.value)
-    .filter(v => v != null && v !== '')
+const br = n => n.toLocaleString('pt-BR', { maximumFractionDigits: 2 })
+
+export function calcFooter(items, prop, calcType) {
+  const values = items.map(item => getPropValue(item, prop)).filter(v => !isEmptyValue(v))
+  const numbers = values.map(Number).filter(n => !isNaN(n))
+  const sum = numbers.reduce((s, n) => s + n, 0)
 
   switch (calcType) {
-    case 'count_all':    return items.length
-    case 'count':        return values.length
-    case 'count_empty':  return items.length - values.length
-    case 'count_unique': return new Set(values.map(String)).size
-    case 'sum':          return values.reduce((s, v) => s + Number(v || 0), 0)
-    case 'avg':          return values.length ? (values.reduce((s, v) => s + Number(v || 0), 0) / values.length).toFixed(2) : 0
-    case 'min':          return values.length ? Math.min(...values.map(Number)) : null
-    case 'max':          return values.length ? Math.max(...values.map(Number)) : null
+    case 'count_all':    return br(items.length)
+    case 'count':        return br(values.length)
+    case 'count_empty':  return br(items.length - values.length)
+    case 'count_unique': return br(new Set(values.map(v => JSON.stringify(v))).size)
+    case 'sum':          return br(sum)
+    case 'avg':          return numbers.length ? br(sum / numbers.length) : '—'
+    case 'min':          return numbers.length ? br(Math.min(...numbers)) : '—'
+    case 'max':          return numbers.length ? br(Math.max(...numbers)) : '—'
     case 'percent_checked':
-      return items.length ? Math.round((values.filter(Boolean).length / items.length) * 100) + '%' : '0%'
+      return items.length ? `${Math.round((values.filter(Boolean).length / items.length) * 100)}%` : '0%'
     default: return null
-  }
-}
-
-// ─── Helpers de display ───────────────────────────────────────────
-
-export function getItemTitle(item, properties) {
-  const titleProp = properties.find(p => p.type === PROPERTY_TYPES.TITLE)
-  if (!titleProp) return 'Sem título'
-  return item.properties?.[titleProp.id]?.value || 'Sem título'
-}
-
-export function formatPropertyValue(value, prop) {
-  if (value == null || value === '') return ''
-
-  switch (prop.type) {
-    case PROPERTY_TYPES.CHECKBOX:
-      return value ? '✓' : ''
-
-    case PROPERTY_TYPES.DATE:
-    case PROPERTY_TYPES.CREATED_TIME:
-    case PROPERTY_TYPES.EDITED_TIME:
-      try {
-        return new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' })
-      } catch { return value }
-
-    case PROPERTY_TYPES.NUMBER: {
-      const n = Number(value)
-      if (isNaN(n)) return String(value)
-      switch (prop.format) {
-        case 'currency': return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-        case 'percent':  return n.toLocaleString('pt-BR') + '%'
-        case 'scientific': return n.toExponential(2)
-        default:         return n.toLocaleString('pt-BR')
-      }
-    }
-
-    case PROPERTY_TYPES.SELECT:
-    case PROPERTY_TYPES.STATUS: {
-      const option = prop.options?.find(o => o.id === value)
-      return option?.name ?? String(value)
-    }
-
-    case PROPERTY_TYPES.MULTISELECT: {
-      const ids = Array.isArray(value) ? value : []
-      return ids.map(id => prop.options?.find(o => o.id === id)?.name ?? id).join(', ')
-    }
-
-    case PROPERTY_TYPES.UNIQUE_ID:
-      return String(value)
-
-    case PROPERTY_TYPES.RELATION: {
-      // value é um array de { id, title }
-      const items = Array.isArray(value) ? value : []
-      return items.map(r => r.title ?? r.id).join(', ')
-    }
-
-    case PROPERTY_TYPES.FORMULA:
-    case PROPERTY_TYPES.ROLLUP:
-      if (typeof value === 'boolean') return value ? '✓' : ''
-      if (value instanceof Date)      return value.toLocaleDateString('pt-BR')
-      return String(value)
-
-    default:
-      return String(value)
   }
 }

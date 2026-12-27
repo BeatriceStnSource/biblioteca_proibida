@@ -1,147 +1,106 @@
 /**
- * AdvancedBlocks.jsx — Toggle, Equação KaTeX
+ * AdvancedBlocks.jsx — Toggle, colunas e equação (KaTeX)
  */
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useEffect, useState } from 'react'
 import { RichTextEditor } from '../RichText.jsx'
+import { BlockList } from '../BlockList.jsx'
 
 // ─── Toggle ───────────────────────────────────────────────────────
 
-/**
- * Bloco expansível com filhos (children) renderizados abaixo.
- * Os filhos são gerenciados pelo BlockList pai via onChildrenChange.
- */
-export function ToggleBlock({ block, onChange, onKeyDown, autoFocus, children }) {
-  const [open, setOpen] = useState(block.props?.open ?? false)
-
-  function toggleOpen() {
-    const newOpen = !open
-    setOpen(newOpen)
-    onChange({ props: { ...block.props, open: newOpen } })
-  }
-
+export function ToggleBlock({ block, onChange, richProps }) {
+  const open = Boolean(block.props?.open)
   return (
     <div>
       <div className="flex items-start gap-1">
         <button
-          onClick={toggleOpen}
-          className="mt-1 w-5 h-5 flex items-center justify-center text-texto-suave hover:text-card transition-colors shrink-0"
-          style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 150ms' }}
-        >
-          ▶
-        </button>
-        <RichTextEditor
-          segments={block.segments ?? []}
-          onChange={segs => onChange({ segments: segs })}
-          onKeyDown={onKeyDown}
-          placeholder="Toggle (clique ▶ para expandir)"
-          className="flex-1 text-editor-body font-serif font-medium text-texto"
-          autoFocus={autoFocus}
-        />
+          type="button" aria-expanded={open} aria-label={open ? 'Recolher' : 'Expandir'}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => onChange({ props: { ...block.props, open: !open } })}
+          className="mt-1 w-6 h-6 text-xs text-texto-suave hover:text-destaque shrink-0 transition-transform"
+          style={{ transform: open ? 'rotate(90deg)' : 'none' }}
+        >▶</button>
+        <RichTextEditor {...richProps} placeholder="Toggle" className="flex-1 min-w-0 text-editor-body font-serif font-medium text-texto" />
       </div>
-      {open && children && (
-        <div className="ml-6 mt-1 border-l border-borda/40 pl-3">
-          {children}
+      {open && (
+        <div className="ml-3 pl-10 mt-1 border-l border-borda/40">
+          <BlockList blocks={block.children ?? []} parentId={block.id} />
         </div>
       )}
     </div>
   )
 }
 
-// ─── Equação KaTeX ────────────────────────────────────────────────
+// ─── Colunas ──────────────────────────────────────────────────────
 
-let katexLoaded = false
+export function ColumnListBlock({ block }) {
+  const columns = block.children ?? []
+  return (
+    <div className="grid gap-x-12 gap-y-4 max-sm:!grid-cols-1" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+      {columns.map(col => (
+        <div key={col.id} className="min-w-0">
+          <BlockList blocks={col.children ?? []} parentId={col.id} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ─── Equação ──────────────────────────────────────────────────────
+
 let katexPromise = null
-
+/** O KaTeX só é baixado quando a página tem uma equação. */
 function loadKatex() {
-  if (katexLoaded) return Promise.resolve()
-  if (katexPromise) return katexPromise
-
-  katexPromise = new Promise((resolve) => {
-    // CSS
-    const link = document.createElement('link')
-    link.rel  = 'stylesheet'
-    link.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css'
-    document.head.appendChild(link)
-
-    // JS
-    const script = document.createElement('script')
-    script.src   = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js'
-    script.onload  = () => { katexLoaded = true; resolve() }
-    script.onerror = () => resolve() // falha silenciosa
-    document.head.appendChild(script)
-  })
+  katexPromise ??= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([m]) => m.default)
   return katexPromise
 }
 
-function renderKatex(latex) {
-  if (!katexLoaded || !window.katex) return null
-  try {
-    return window.katex.renderToString(latex, {
-      throwOnError: false,
-      displayMode:  true,
-    })
-  } catch {
-    return null
+export function EquationBlock({ block, onChange }) {
+  const latex = (block.segments ?? []).map(s => s.text).join('') || block.props?.latex || ''
+  const [editing, setEditing] = useState(!latex)
+  const [html, setHtml]       = useState(null)
+
+  useEffect(() => {
+    let alive = true
+    if (latex) {
+      loadKatex()
+        .then(katex => { if (alive) setHtml(katex.renderToString(latex, { throwOnError: false, displayMode: true })) })
+        .catch(() => { katexPromise = null })
+    } else setHtml(null)
+    return () => { alive = false }
+  }, [latex])
+
+  function commit(value) {
+    const val = value.trim()
+    if (val !== latex) onChange({ segments: val ? [{ text: val, marks: [] }] : [] })
+    if (val) setEditing(false)
   }
-}
-
-export function EquationBlock({ block, onChange, autoFocus }) {
-  const latex       = (block.segments ?? []).map(s => s.text).join('') || block.props?.latex || ''
-  const [editing, setEditing]   = useState(!latex || autoFocus)
-  const [preview, setPreview]   = useState(null)
-  const [loaded,  setLoaded]    = useState(katexLoaded)
-  const textareaRef             = useRef(null)
-
-  useEffect(() => {
-    loadKatex().then(() => setLoaded(true))
-  }, [])
-
-  useEffect(() => {
-    if (loaded && latex) {
-      setPreview(renderKatex(latex))
-    }
-  }, [loaded, latex])
 
   if (editing) {
     return (
-      <div className="bg-superficie/40 border border-borda rounded p-3">
-        <p className="text-xs font-sans text-texto-suave mb-1">LaTeX / KaTeX</p>
+      <div className="border border-borda/60 rounded p-3 bg-black/5">
+        <p className="text-xs font-sans text-texto-suave mb-1">Equação em LaTeX</p>
         <textarea
-          ref={textareaRef}
-          defaultValue={latex}
-          onBlur={e => {
-            const val = e.target.value.trim()
-            onChange({ segments: val ? [{ text: val, marks: [] }] : [] })
-            if (val) setEditing(false)
-          }}
+          data-local autoFocus defaultValue={latex} spellCheck={false}
+          onBlur={e => commit(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Escape' || (e.key === 'Enter' && e.shiftKey)) {
-              const val = e.currentTarget.value.trim()
-              onChange({ segments: val ? [{ text: val, marks: [] }] : [] })
-              if (val) setEditing(false)
-            }
+            if (e.key === 'Escape' || (e.key === 'Enter' && e.shiftKey)) { e.preventDefault(); commit(e.currentTarget.value) }
           }}
           placeholder="\int_0^\infty e^{-x^2} dx = \frac{\sqrt{\pi}}{2}"
-          className="w-full bg-fundo text-card font-mono text-sm p-2 rounded outline-none resize-none min-h-[60px]"
-          autoFocus={autoFocus}
-          spellCheck={false}
+          className="escuro w-full bg-fundo text-card font-mono text-sm p-2 rounded outline-none resize-y min-h-[60px]"
         />
-        <p className="text-[10px] font-sans text-texto-suave mt-1">Shift+Enter ou Esc para renderizar</p>
+        <p className="text-[11px] font-sans text-texto-suave mt-1">Shift+Enter ou Esc para mostrar</p>
       </div>
     )
   }
 
   return (
-    <div
-      className="text-center py-3 cursor-pointer hover:bg-superficie/20 rounded transition-colors"
-      onClick={() => setEditing(true)}
-      title="Clique para editar"
+    <button
+      type="button" title="Clique para editar" onClick={() => setEditing(true)}
+      className="w-full text-center py-2 text-texto hover:bg-black/5 rounded transition-colors overflow-x-auto"
     >
-      {preview ? (
-        <div dangerouslySetInnerHTML={{ __html: preview }} />
-      ) : (
-        <code className="font-mono text-sm text-texto-suave">{latex || 'Clique para adicionar equação'}</code>
-      )}
-    </div>
+      {html
+        ? <span dangerouslySetInnerHTML={{ __html: html }} />
+        : <code className="font-mono text-sm text-texto-suave">{latex || 'Clique para adicionar a equação'}</code>}
+    </button>
   )
 }

@@ -14,7 +14,7 @@
  */
 
 import { useState } from 'react'
-import { Plus, Trash2, Edit3, Copy, BookTemplate, X, Check } from 'lucide-react'
+import { Plus, Trash2, Edit3, Copy, X, Check } from 'lucide-react'
 import { PROPERTY_TYPES } from '../../lib/constants.js'
 
 const TEMPLATE_ICONS = ['📝','📖','🎭','🗺️','📅','🔖','⭐','🧪','🏷️','📌','🎯','🖊️']
@@ -23,13 +23,11 @@ const TEMPLATE_ICONS = ['📝','📖','🎭','🗺️','📅','🔖','⭐','🧪
 
 export default function TemplateManager({ templates = [], schema, onChange, onApply }) {
   const [editing, setEditing] = useState(null)   // template sendo editado
-  const [creating, setCreating] = useState(false)
 
   function addTemplate() {
-    setCreating(true)
     setEditing({
       id: crypto.randomUUID(),
-      name: 'Novo template',
+      name: 'Novo modelo',
       icon: '📝',
       defaultProperties: {},
       blocks: [],
@@ -44,7 +42,6 @@ export default function TemplateManager({ templates = [], schema, onChange, onAp
       onChange([...templates, tpl])
     }
     setEditing(null)
-    setCreating(false)
   }
 
   function deleteTemplate(id) {
@@ -61,8 +58,9 @@ export default function TemplateManager({ templates = [], schema, onChange, onAp
       <TemplateEditor
         template={editing}
         schema={schema}
+        isNew={!templates.some(t => t.id === editing.id)}
         onSave={saveTemplate}
-        onCancel={() => { setEditing(null); setCreating(false) }}
+        onCancel={() => setEditing(null)}
       />
     )
   }
@@ -70,24 +68,24 @@ export default function TemplateManager({ templates = [], schema, onChange, onAp
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold tracking-wide" style={{ color: '#6B4C3B' }}>
-          TEMPLATES
+        <span className="text-xs font-semibold tracking-wide" style={{ color: 'var(--suave)' }}>
+          MODELOS DE ITEM
         </span>
         <button
           onClick={addTemplate}
           className="flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-white/10 transition-colors"
           style={{ color: '#C9A84C' }}>
           <Plus size={12} />
-          Novo template
+          Novo modelo
         </button>
       </div>
 
       {templates.length === 0 && (
         <div className="text-center py-8 flex flex-col items-center gap-2"
-             style={{ color: '#5C3D1E' }}>
+             style={{ color: 'var(--apagado)' }}>
           <span className="text-2xl">📝</span>
-          <p className="text-xs">Nenhum template ainda.</p>
-          <p className="text-xs">Templates criam itens com valores pré-preenchidos.</p>
+          <p className="text-xs">Nenhum modelo ainda.</p>
+          <p className="text-xs">Modelos criam itens com valores e texto prontos. Também dá para salvar um item como modelo.</p>
         </div>
       )}
 
@@ -96,7 +94,6 @@ export default function TemplateManager({ templates = [], schema, onChange, onAp
           <TemplateCard
             key={tpl.id}
             template={tpl}
-            schema={schema}
             onEdit={() => setEditing(tpl)}
             onDelete={() => deleteTemplate(tpl.id)}
             onDuplicate={() => duplicateTemplate(tpl)}
@@ -110,7 +107,7 @@ export default function TemplateManager({ templates = [], schema, onChange, onAp
 
 // ─── TemplateCard ─────────────────────────────────────────────────
 
-function TemplateCard({ template, schema, onEdit, onDelete, onDuplicate, onApply }) {
+function TemplateCard({ template, onEdit, onDelete, onDuplicate, onApply }) {
   const propsCount = Object.keys(template.defaultProperties ?? {}).length
   const blocksCount = (template.blocks ?? []).length
 
@@ -120,11 +117,11 @@ function TemplateCard({ template, schema, onEdit, onDelete, onDuplicate, onApply
       <span className="text-xl flex-shrink-0">{template.icon}</span>
       <div className="flex-1 min-w-0">
         <div className="font-serif text-sm" style={{ color: '#F5EDD6' }}>{template.name}</div>
-        <div className="text-xs mt-0.5" style={{ color: '#6B4C3B' }}>
+        <div className="text-xs mt-0.5" style={{ color: 'var(--suave)' }}>
           {propsCount > 0 && `${propsCount} valor${propsCount > 1 ? 'es' : ''} padrão`}
           {propsCount > 0 && blocksCount > 0 && ' · '}
           {blocksCount > 0 && `${blocksCount} bloco${blocksCount > 1 ? 's' : ''}`}
-          {propsCount === 0 && blocksCount === 0 && 'Template vazio'}
+          {propsCount === 0 && blocksCount === 0 && 'Modelo vazio'}
         </div>
       </div>
       <div className="flex items-center gap-1">
@@ -133,13 +130,13 @@ function TemplateCard({ template, schema, onEdit, onDelete, onDuplicate, onApply
                 style={{ borderColor: '#C9A84C', color: '#C9A84C' }}>
           Usar
         </button>
-        <button onClick={onEdit} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <button onClick={onEdit} title="Editar" aria-label="Editar" className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <Edit3 size={13} />
         </button>
-        <button onClick={onDuplicate} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <button onClick={onDuplicate} title="Duplicar" aria-label="Duplicar" className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <Copy size={13} />
         </button>
-        <button onClick={onDelete} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <button onClick={onDelete} title="Excluir" aria-label="Excluir" className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <Trash2 size={13} />
         </button>
       </div>
@@ -149,7 +146,7 @@ function TemplateCard({ template, schema, onEdit, onDelete, onDuplicate, onApply
 
 // ─── TemplateEditor ───────────────────────────────────────────────
 
-function TemplateEditor({ template, schema, onSave, onCancel }) {
+function TemplateEditor({ template, schema, isNew, onSave, onCancel }) {
   const [draft, setDraft] = useState({ ...template })
 
   function setProp(key, value) {
@@ -160,7 +157,7 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
     setDraft(d => ({
       ...d,
       defaultProperties: {
-        ...d.defaultProperties,
+        ...(d.defaultProperties ?? {}),
         [propId]: value,
       },
     }))
@@ -187,11 +184,11 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
     <div className="flex flex-col gap-4">
       {/* Header */}
       <div className="flex items-center gap-2">
-        <button onClick={onCancel} className="p-1 rounded hover:bg-white/10" style={{ color: '#6B4C3B' }}>
+        <button onClick={onCancel} className="p-1 rounded hover:bg-white/10" style={{ color: 'var(--suave)' }}>
           <X size={16} />
         </button>
         <span className="font-serif text-sm" style={{ color: '#F5EDD6' }}>
-          {template.id === draft.id && !template.name.startsWith('Novo') ? 'Editar template' : 'Novo template'}
+          {isNew ? 'Novo modelo' : 'Editar modelo'}
         </span>
       </div>
 
@@ -211,7 +208,7 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
         <input
           value={draft.name}
           onChange={e => setProp('name', e.target.value)}
-          placeholder="Nome do template"
+          placeholder="Nome do modelo"
           className="flex-1 text-sm font-serif bg-transparent border rounded px-3 py-1.5 outline-none"
           style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
         />
@@ -219,7 +216,7 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
 
       {/* Valores padrão das propriedades */}
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-semibold" style={{ color: '#6B4C3B' }}>
+        <span className="text-xs font-semibold" style={{ color: 'var(--suave)' }}>
           VALORES PADRÃO
         </span>
         {editableProps.map(prop => {
@@ -237,7 +234,7 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
           )
         })}
         {editableProps.length === 0 && (
-          <p className="text-xs" style={{ color: '#5C3D1E' }}>Nenhuma propriedade editável.</p>
+          <p className="text-xs" style={{ color: 'var(--apagado)' }}>Nenhuma propriedade editável.</p>
         )}
       </div>
 
@@ -247,7 +244,7 @@ function TemplateEditor({ template, schema, onSave, onCancel }) {
         className="flex items-center justify-center gap-2 py-2 rounded font-serif text-sm transition-colors"
         style={{ background: '#8B4513', color: '#F5EDD6' }}>
         <Check size={14} />
-        Salvar template
+        Salvar modelo
       </button>
     </div>
   )
@@ -263,7 +260,7 @@ function TemplatePropertyRow({ prop, value, active, onActivate, onChange, onClea
       {!active ? (
         <button onClick={onActivate}
                 className="text-xs px-2 py-0.5 rounded border transition-colors hover:bg-white/10"
-                style={{ borderColor: '#5C3D1E', color: '#6B4C3B' }}>
+                style={{ borderColor: '#5C3D1E', color: 'var(--suave)' }}>
           + Definir padrão
         </button>
       ) : (
@@ -271,7 +268,7 @@ function TemplatePropertyRow({ prop, value, active, onActivate, onChange, onClea
           <div className="flex-1">
             <TemplateValueInput prop={prop} value={value} onChange={onChange} />
           </div>
-          <button onClick={onClear} className="p-1 rounded hover:bg-white/10 flex-shrink-0" style={{ color: '#6B4C3B' }}>
+          <button onClick={onClear} className="p-1 rounded hover:bg-white/10 flex-shrink-0" style={{ color: 'var(--suave)' }}>
             <X size={12} />
           </button>
         </>
@@ -298,7 +295,7 @@ function TemplateValueInput({ prop, value, onChange }) {
 
     case PROPERTY_TYPES.NUMBER:
       return (
-        <input type="number" value={value ?? ''} onChange={e => onChange(Number(e.target.value))}
+        <input type="number" value={value ?? ''} onChange={e => onChange(e.target.value === '' ? null : Number(e.target.value))}
                placeholder="0"
                className="w-full text-xs bg-transparent border rounded px-2 py-1 outline-none"
                style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }} />
@@ -357,7 +354,7 @@ function TemplateValueInput({ prop, value, onChange }) {
       )
 
     default:
-      return <span className="text-xs" style={{ color: '#5C3D1E' }}>Tipo não editável aqui</span>
+      return <span className="text-xs" style={{ color: 'var(--apagado)' }}>Tipo não editável aqui</span>
   }
 }
 

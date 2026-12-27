@@ -1,74 +1,57 @@
 /**
- * ListBlocks.jsx — Bullet, Numerado e Todo
+ * ListBlocks.jsx — Marcadores, numerada e tarefas
  */
 import React from 'react'
 import { RichTextEditor } from '../RichText.jsx'
 
-export function BulletBlock({ block, onChange, onKeyDown, autoFocus }) {
-  const level = block.props?.level ?? 0
+const TEXT = 'flex-1 min-w-0 text-editor-body font-serif text-texto'
+
+function ListRow({ block, marker, children }) {
   return (
-    <div className="flex items-start gap-2" style={{ paddingLeft: level * 20 }}>
-      <span className="mt-1 text-destaque text-base leading-none select-none shrink-0">•</span>
-      <RichTextEditor
-        segments={block.segments ?? []}
-        onChange={segs => onChange({ segments: segs })}
-        onKeyDown={onKeyDown}
-        placeholder="Item de lista…"
-        className="flex-1 text-editor-body font-serif text-texto"
-        autoFocus={autoFocus}
-      />
+    <div className="flex items-start gap-2" style={{ paddingLeft: (block.props?.level ?? 0) * 24 }}>
+      <span className="shrink-0 min-w-[1.25rem] h-[1.86rem] flex items-center justify-center text-destaque font-sans text-sm select-none">{marker}</span>
+      {children}
     </div>
   )
 }
 
-export function NumberedBlock({ block, index = 1, onChange, onKeyDown, autoFocus }) {
-  const level = block.props?.level ?? 0
+export function BulletBlock({ block, richProps }) {
+  const marker = ['•', '◦', '▪'][(block.props?.level ?? 0) % 3]
   return (
-    <div className="flex items-start gap-2" style={{ paddingLeft: level * 20 }}>
-      <span className="mt-0.5 text-sm font-sans text-destaque shrink-0 min-w-[1.25rem] text-right">
-        {index}.
-      </span>
-      <RichTextEditor
-        segments={block.segments ?? []}
-        onChange={segs => onChange({ segments: segs })}
-        onKeyDown={onKeyDown}
-        placeholder="Item numerado…"
-        className="flex-1 text-editor-body font-serif text-texto"
-        autoFocus={autoFocus}
-      />
-    </div>
+    <ListRow block={block} marker={marker}>
+      <RichTextEditor {...richProps} placeholder="Item de lista…" className={TEXT} />
+    </ListRow>
   )
 }
 
-export function TodoBlock({ block, onChange, onKeyDown, autoFocus }) {
-  const checked = block.props?.checked ?? false
+export function NumberedBlock({ block, number = 1, richProps }) {
   return (
-    <div className="flex items-start gap-2">
-      <button
-        onMouseDown={e => e.preventDefault()}
-        onClick={() => onChange({ props: { ...block.props, checked: !checked } })}
-        className={`
-          mt-1 w-4 h-4 rounded border-2 shrink-0 flex items-center justify-center
-          transition-colors duration-150
-          ${checked
-            ? 'bg-destaque border-destaque text-card'
-            : 'border-borda hover:border-ouro bg-transparent'}
-        `}
-      >
-        {checked && (
-          <svg width="10" height="8" viewBox="0 0 10 8" fill="none">
-            <path d="M1 4L3.5 6.5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-        )}
-      </button>
-      <RichTextEditor
-        segments={block.segments ?? []}
-        onChange={segs => onChange({ segments: segs })}
-        onKeyDown={onKeyDown}
-        placeholder="Tarefa…"
-        className={`flex-1 text-editor-body font-serif text-texto ${checked ? 'line-through text-texto-suave' : ''}`}
-        autoFocus={autoFocus}
-      />
-    </div>
+    <ListRow block={block} marker={`${number}.`}>
+      <RichTextEditor {...richProps} placeholder="Item numerado…" className={TEXT} />
+    </ListRow>
+  )
+}
+
+export function TodoBlock({ block, onChange, richProps }) {
+  const checked = Boolean(block.props?.checked)
+  const box = (
+    <button
+      type="button" role="checkbox" aria-checked={checked} aria-label="Concluída"
+      onMouseDown={e => e.preventDefault()}
+      onClick={() => onChange({ props: { ...block.props, checked: !checked } })}
+      className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-colors ${
+        checked ? 'bg-destaque border-destaque text-card' : 'border-borda hover:border-ouro'}`}
+    >
+      {checked && (
+        <svg width="10" height="8" viewBox="0 0 10 8" fill="none">
+          <path d="M1 4L3.5 6.5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg>
+      )}
+    </button>
+  )
+  return (
+    <ListRow block={block} marker={box}>
+      <RichTextEditor {...richProps} placeholder="Tarefa…" className={`${TEXT} ${checked ? 'line-through opacity-60' : ''}`} />
+    </ListRow>
   )
 }

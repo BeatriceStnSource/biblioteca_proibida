@@ -13,9 +13,10 @@
 
 import { useState, useRef, useEffect } from 'react'
 import {
-  X, Link, Copy, Check, UserPlus, ChevronDown,
+  X, Copy, Check, UserPlus, ChevronDown,
   Globe, Lock, Trash2, Crown, Eye, MessageSquare, Pen,
 } from 'lucide-react'
+import Modal from '../ui/Modal.jsx'
 import { useCollaboration } from '../../contexts/CollaborationContext.jsx'
 
 // ─── Cores ────────────────────────────────────────────────────────
@@ -24,7 +25,7 @@ const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   destaque:   '#8B4513',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
@@ -126,7 +127,7 @@ function Avatar({ name, avatarUrl, size = 32 }) {
 
 // ─── SharingModal ─────────────────────────────────────────────────
 
-export default function SharingModal({ open, onClose, libraryTitle }) {
+export default function SharingModal({ onClose, libraryTitle }) {
   const {
     permissions,
     isPublic,
@@ -148,13 +149,9 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
   const inputRef = useRef(null)
 
   useEffect(() => {
-    if (open) {
-      loadPermissions()
-      setTimeout(() => inputRef.current?.focus(), 100)
-    }
-  }, [open])
-
-  if (!open) return null
+    loadPermissions()
+    inputRef.current?.focus()
+  }, [loadPermissions])
 
   // ── Convidar ──────────────────────────────────────────────────
 
@@ -169,8 +166,7 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
     try {
       await shareWithEmail(trimmed, role)
       setEmail('')
-    } catch {
-      setInviteErr('Não foi possível convidar. Tente novamente.')
+    } catch { /* sharingError já traz a mensagem */
     } finally {
       setInviting(false)
     }
@@ -190,6 +186,7 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
   async function handleTogglePublic() {
     setTogglingPub(true)
     try { await setPublicLink(!isPublic) }
+    catch { /* sharingError já traz a mensagem */ }
     finally { setTogglingPub(false) }
   }
 
@@ -203,17 +200,10 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
   // ─── Render ───────────────────────────────────────────────────
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center"
-        style={{ background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)' }}
-        onClick={onClose}
-      >
+    <Modal onClose={onClose}>
         <div
           className="relative w-full max-w-lg mx-4 rounded-2xl shadow-2xl overflow-hidden"
           style={{ background: T.superficie, border: `1px solid ${T.borda}` }}
-          onClick={e => e.stopPropagation()}
         >
           {/* Header */}
           <div
@@ -304,11 +294,12 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
                 <button
                   onClick={handleTogglePublic}
                   disabled={togglingPub}
+                  role="switch" aria-checked={isPublic} aria-label="Link público"
                   className="relative w-10 h-5 rounded-full transition-colors duration-200 focus:outline-none"
                   style={{ background: isPublic ? T.ouro : T.borda }}
                 >
                   <span
-                    className="absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-200"
+                    className="absolute left-0 top-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-200"
                     style={{ transform: isPublic ? 'translateX(22px)' : 'translateX(2px)' }}
                   />
                 </button>
@@ -369,7 +360,7 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
                     <CollaboratorRow
                       key={perm.id}
                       perm={perm}
-                      onRoleChange={newRole => updatePermission(perm.id, newRole)}
+                      onRoleChange={newRole => updatePermission(perm.id, newRole).catch(() => {})}
                       onRemove={() => removePermission(perm.id)}
                     />
                   ))}
@@ -384,7 +375,7 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
             style={{ borderTop: `1px solid ${T.borda}`, background: `${T.fundo}44` }}
           >
             <p className="text-xs" style={{ color: T.textoSuave }}>
-              Permissões gerenciadas pelo Google Drive
+              O acesso é dado aos arquivos no Google Drive
             </p>
             <button
               onClick={onClose}
@@ -395,8 +386,7 @@ export default function SharingModal({ open, onClose, libraryTitle }) {
             </button>
           </div>
         </div>
-      </div>
-    </>
+      </Modal>
   )
 }
 
@@ -408,6 +398,7 @@ function CollaboratorRow({ perm, onRoleChange, onRemove }) {
   async function handleRemove() {
     setRemoving(true)
     try { await onRemove() }
+    catch { /* sharingError já traz a mensagem */ }
     finally { setRemoving(false) }
   }
 
@@ -427,7 +418,7 @@ function CollaboratorRow({ perm, onRoleChange, onRemove }) {
         <button
           onClick={handleRemove}
           disabled={removing}
-          className="p-1.5 rounded-md opacity-0 group-hover:opacity-100 hover:bg-white/10 transition-all"
+          className="p-1.5 rounded-md hover:bg-white/10 transition-all"
           style={{ color: T.erro }}
           title="Remover acesso"
         >

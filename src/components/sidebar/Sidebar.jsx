@@ -1,9 +1,7 @@
 /**
- * Sidebar.jsx — Fase 5 + fix navegação de databases
+ * Sidebar.jsx — Índice da biblioteca: favoritos, árvore de páginas e estantes
  */
 
-import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors,
 } from '@dnd-kit/core'
@@ -13,16 +11,17 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  Database, Star, StarOff, ChevronRight, ChevronDown,
+  Database, Star, ChevronRight, ChevronDown,
   Search, X, PanelLeftClose, PanelLeftOpen, Plus, GripVertical,
 } from 'lucide-react'
 import { useNavigation } from '../../contexts/NavigationContext.jsx'
+import { useShell } from '../../contexts/ShellContext.js'
 
 const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   destaque:   '#8B4513',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
@@ -30,12 +29,12 @@ const T = {
 
 // ─── SortableSidebarItem ──────────────────────────────────────────
 
-function SortableSidebarItem({ page, depth = 0, libId }) {
-  const navigate = useNavigate()
+function SortableSidebarItem({ page, depth = 0 }) {
   const {
-    activePageId, navigateTo, toggleExpanded, expandedIds,
-    toggleFavorite, isFavorite, pages,
+    activeId, openPage, toggleExpanded, expand, expandedIds,
+    toggleFavorite, isFavorite,
   } = useNavigation()
+  const { newPage } = useShell()
 
   const {
     attributes, listeners, setNodeRef,
@@ -48,20 +47,10 @@ function SortableSidebarItem({ page, depth = 0, libId }) {
     opacity: isDragging ? 0.4 : 1,
   }
 
-  const isActive    = activePageId === page.id
-  const isExpanded  = expandedIds[page.id]
-  const hasChildren = page.children?.length > 0 || pages.some(p => p.parentId === page.id)
-  const icon        = page.icon || (page.type === 'database' ? '🗂️' : '📄')
-
-  function handleClick() {
-    if (page.type === 'database') {
-      navigate(`/biblioteca/${libId}/database/${page.folderId ?? page.id}`)
-    } else {
-      navigate(`/biblioteca/${libId}/pagina/${page.id}`)
-      navigateTo(page.id)
-    }
-    if (hasChildren) toggleExpanded(page.id)
-  }
+  const isActive    = activeId === page.id
+  const hasChildren = page.children.length > 0
+  const isExpanded  = hasChildren && expandedIds[page.id]
+  const favorite    = isFavorite(page.id)
 
   return (
     <div ref={setNodeRef} style={style}>
@@ -72,7 +61,7 @@ function SortableSidebarItem({ page, depth = 0, libId }) {
           background: isActive ? `${T.ouro}22` : 'transparent',
           borderLeft: isActive ? `2px solid ${T.ouro}` : '2px solid transparent',
         }}
-        onClick={handleClick}
+        onClick={() => openPage(page.id)}
       >
         <span
           {...attributes}
@@ -87,14 +76,14 @@ function SortableSidebarItem({ page, depth = 0, libId }) {
         <span
           className="shrink-0"
           style={{ width: 14, color: T.textoSuave }}
-          onClick={e => { e.stopPropagation(); toggleExpanded(page.id) }}
+          onClick={e => { if (hasChildren) { e.stopPropagation(); toggleExpanded(page.id) } }}
         >
           {hasChildren
             ? (isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
             : null}
         </span>
 
-        <span className="shrink-0 text-sm leading-none">{icon}</span>
+        <span className="shrink-0 text-sm leading-none">{page.icon || '📄'}</span>
 
         <span
           className="flex-1 truncate text-sm font-serif"
@@ -104,17 +93,25 @@ function SortableSidebarItem({ page, depth = 0, libId }) {
         </span>
 
         <button
-          className="opacity-0 group-hover:opacity-100 shrink-0 p-0.5 rounded hover:bg-white/10 transition-all"
-          style={{ color: isFavorite(page.id) ? T.ouro : T.textoSuave }}
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 p-0.5 rounded hover:bg-white/10 transition-all"
+          style={{ color: favorite ? T.ouro : T.textoSuave }}
           onClick={e => { e.stopPropagation(); toggleFavorite(page.id) }}
-          title={isFavorite(page.id) ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+          title={favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
         >
-          {isFavorite(page.id) ? <Star size={11} fill="currentColor" /> : <StarOff size={11} />}
+          <Star size={11} fill={favorite ? 'currentColor' : 'none'} />
+        </button>
+        <button
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 p-0.5 rounded hover:bg-white/10 transition-all"
+          style={{ color: T.textoSuave }}
+          onClick={e => { e.stopPropagation(); expand(page.id); newPage(page.id) }}
+          title="Nova subpágina"
+        >
+          <Plus size={12} />
         </button>
       </div>
 
-      {isExpanded && page.children?.length > 0 && (
-        <SidebarLevel pages={page.children} depth={depth + 1} libId={libId} />
+      {isExpanded && (
+        <SidebarLevel pages={page.children} depth={depth + 1} />
       )}
     </div>
   )
@@ -122,7 +119,7 @@ function SortableSidebarItem({ page, depth = 0, libId }) {
 
 // ─── SidebarLevel ─────────────────────────────────────────────────
 
-function SidebarLevel({ pages, depth = 0, libId }) {
+function SidebarLevel({ pages, depth = 0 }) {
   const { reorderPages, pages: allPages } = useNavigation()
 
   const sensors = useSensors(useSensor(PointerSensor, {
@@ -149,107 +146,53 @@ function SidebarLevel({ pages, depth = 0, libId }) {
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={pages.map(p => p.id)} strategy={verticalListSortingStrategy}>
         {pages.map(page => (
-          <SortableSidebarItem key={page.id} page={page} depth={depth} libId={libId} />
+          <SortableSidebarItem key={page.id} page={page} depth={depth} />
         ))}
       </SortableContext>
     </DndContext>
   )
 }
 
-// ─── FavoritesSection ─────────────────────────────────────────────
+// ─── Linha simples (favoritos, estantes, busca) ───────────────────
 
-function FavoritesSection({ libId }) {
-  const navigate = useNavigate()
-  const { favorites, pages, navigateTo, activePageId } = useNavigation()
-
-  const favPages = favorites.map(id => pages.find(p => p.id === id)).filter(Boolean)
-  if (favPages.length === 0) return null
-
+function PlainRow({ entry, starred }) {
+  const { activeId, openPage, openDatabase } = useNavigation()
+  const isActive = activeId === entry.id
   return (
-    <div className="mb-3">
-      <p className="px-3 py-1 text-xs font-semibold tracking-widest uppercase" style={{ color: T.textoSuave }}>
-        Favoritos
-      </p>
-      {favPages.map(page => {
-        const isActive = activePageId === page.id
-        return (
-          <button
-            key={page.id}
-            onClick={() => {
-              navigate(`/biblioteca/${libId}/pagina/${page.id}`)
-              navigateTo(page.id)
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1 rounded-md text-left"
-            style={{ color: isActive ? T.ouro : T.card, background: isActive ? `${T.ouro}22` : 'transparent' }}
-          >
-            <Star size={10} fill="currentColor" style={{ color: T.ouro }} />
-            <span className="truncate text-sm font-serif">
-              {page.icon} {page.title || 'Sem título'}
-            </span>
-          </button>
-        )
-      })}
-      <div className="my-2 mx-3" style={{ borderTop: `1px solid ${T.borda}` }} />
-    </div>
+    <button
+      onClick={() => (entry.type === 'database' ? openDatabase(entry.id) : openPage(entry.id))}
+      className="w-full flex items-center gap-2 px-3 py-1.5 rounded-md text-left hover:bg-white/5 transition-colors"
+      style={{ color: isActive ? T.ouro : T.card, background: isActive ? `${T.ouro}22` : undefined }}
+    >
+      {starred && <Star size={10} fill="currentColor" className="shrink-0" style={{ color: T.ouro }} />}
+      <span className="shrink-0 text-sm">{entry.icon || (entry.type === 'database' ? '🗂️' : '📄')}</span>
+      <span className="truncate text-sm font-serif">{entry.title || 'Sem título'}</span>
+    </button>
   )
 }
 
-// ─── SearchResults ────────────────────────────────────────────────
-
-function SearchResults({ libId }) {
-  const navigate = useNavigate()
-  const { sidebarFiltered, navigateTo, activePageId } = useNavigation()
-  if (!sidebarFiltered) return null
-
-  if (sidebarFiltered.length === 0) {
-    return (
-      <p className="px-3 py-2 text-sm font-serif" style={{ color: T.textoSuave }}>
-        Nenhuma página encontrada.
-      </p>
-    )
-  }
-
+function SectionTitle({ children }) {
   return (
-    <div>
-      {sidebarFiltered.map(page => {
-        const isActive = activePageId === page.id
-        return (
-          <button
-            key={page.id}
-            onClick={() => {
-              navigate(`/biblioteca/${libId}/pagina/${page.id}`)
-              navigateTo(page.id)
-            }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-md text-left hover:bg-white/5"
-            style={{ color: isActive ? T.ouro : T.card }}
-          >
-            <span className="shrink-0 text-sm">{page.icon || '📄'}</span>
-            <span className="truncate text-sm font-serif">{page.title || 'Sem título'}</span>
-          </button>
-        )
-      })}
-    </div>
+    <p className="px-3 py-1 text-xs font-semibold tracking-widest uppercase" style={{ color: T.textoSuave }}>{children}</p>
   )
 }
 
 // ─── Sidebar (componente raiz) ────────────────────────────────────
 
-export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
-  const navigate = useNavigate()
-  const libId = libraryId
+export default function Sidebar({ onNewPage, onNewDatabase }) {
   const {
-    sidebarOpen, toggleSidebar,
-    pageTree, databases,
-    sidebarSearch, setSidebarSearch,
-    sidebarFiltered,
-    navigateTo, activePageId,
+    sidebarOpen, toggleSidebar, pageTree, pages, databases, favorites,
+    sidebarSearch, setSidebarSearch, sidebarFiltered,
   } = useNavigation()
+
+  const shelves    = databases.map(d => ({ id: d.folderId, title: d.schema.title, icon: d.schema.icon, type: 'database' }))
+  const favEntries = favorites.map(id => pages.find(p => p.id === id)).filter(Boolean)
 
   if (!sidebarOpen) {
     return (
       <div
-        className="flex flex-col items-center pt-4 gap-3"
-        style={{ width: 40, background: T.superficie, borderRight: `1px solid ${T.borda}`, minHeight: '100vh' }}
+        className="flex flex-col items-center pt-2 gap-3 shrink-0"
+        style={{ width: 40, background: T.superficie, borderRight: `1px solid ${T.borda}` }}
       >
         <button
           onClick={toggleSidebar}
@@ -264,15 +207,12 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
   }
 
   return (
-    <div
-      className="flex flex-col"
-      style={{
-        width: 240, minWidth: 240, maxWidth: 240,
-        background: T.superficie,
-        borderRight: `1px solid ${T.borda}`,
-        minHeight: '100vh',
-        overflow: 'hidden',
-      }}
+    <>
+    {/* No celular a barra abre por cima do conteúdo */}
+    <div className="md:hidden fixed inset-0 z-30 bg-black/50" onClick={toggleSidebar} />
+    <aside
+      className="flex flex-col h-full shrink-0 overflow-hidden max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40"
+      style={{ width: 240, background: T.superficie, borderRight: `1px solid ${T.borda}` }}
     >
       {/* Header */}
       <div
@@ -300,8 +240,8 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
             type="text"
             value={sidebarSearch}
             onChange={e => setSidebarSearch(e.target.value)}
-            placeholder="Buscar páginas..."
-            className="flex-1 bg-transparent text-sm outline-none font-serif"
+            placeholder="Filtrar índice…"
+            className="flex-1 min-w-0 bg-transparent text-sm outline-none font-serif"
             style={{ color: T.card }}
           />
           {sidebarSearch && (
@@ -314,44 +254,28 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
 
       {/* Conteúdo */}
       <div className="flex-1 overflow-y-auto py-2" style={{ scrollbarWidth: 'thin' }}>
-        {sidebarFiltered !== null ? (
-          <SearchResults libId={libId} />
+        {sidebarFiltered ? (
+          sidebarFiltered.length === 0
+            ? <p className="px-3 py-2 text-sm font-serif" style={{ color: T.textoSuave }}>Nada encontrado.</p>
+            : sidebarFiltered.map(e => <PlainRow key={e.id} entry={e} />)
         ) : (
           <>
-            <FavoritesSection libId={libId} />
-
-            {pageTree.length > 0 && (
-              <div className="mb-2">
-                <p className="px-3 py-1 text-xs font-semibold tracking-widest uppercase" style={{ color: T.textoSuave }}>
-                  Páginas
-                </p>
-                <SidebarLevel pages={pageTree} depth={0} libId={libId} />
+            {favEntries.length > 0 && (
+              <div className="mb-3 pb-2" style={{ borderBottom: `1px solid ${T.borda}` }}>
+                <SectionTitle>Favoritos</SectionTitle>
+                {favEntries.map(e => <PlainRow key={e.id} entry={e} starred />)}
               </div>
             )}
-
-            {databases?.length > 0 && (
+            {pageTree.length > 0 && (
+              <div className="mb-3">
+                <SectionTitle>Páginas</SectionTitle>
+                <SidebarLevel pages={pageTree} />
+              </div>
+            )}
+            {shelves.length > 0 && (
               <div className="mb-2">
-                <div className="my-2 mx-3" style={{ borderTop: `1px solid ${T.borda}` }} />
-                <p className="px-3 py-1 text-xs font-semibold tracking-widest uppercase" style={{ color: T.textoSuave }}>
-                  Estantes
-                </p>
-                {databases.map(db => {
-                  const isActive = activePageId === db.folderId
-                  return (
-                    <button
-                      key={db.folderId}
-                      onClick={() => navigate(`/biblioteca/${libId}/database/${db.folderId}`)}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 rounded-md text-left hover:bg-white/5 transition-colors"
-                      style={{
-                        color: isActive ? T.ouro : T.card,
-                        background: isActive ? `${T.ouro}22` : 'transparent',
-                      }}
-                    >
-                      <span className="shrink-0 text-sm">{db.schema?.icon || '🗂️'}</span>
-                      <span className="truncate text-sm font-serif">{db.schema?.title || 'Estante'}</span>
-                    </button>
-                  )
-                })}
+                <SectionTitle>Estantes</SectionTitle>
+                {shelves.map(e => <PlainRow key={e.id} entry={e} />)}
               </div>
             )}
           </>
@@ -361,7 +285,7 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
       {/* Footer */}
       <div className="flex items-center gap-1 px-2 py-2" style={{ borderTop: `1px solid ${T.borda}` }}>
         <button
-          onClick={onNewPage}
+          onClick={() => onNewPage()}
           className="flex-1 flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-white/10 transition-colors text-left"
           style={{ color: T.textoSuave }}
           title="Nova página"
@@ -370,7 +294,7 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
           <span className="text-xs font-serif">Nova página</span>
         </button>
         <button
-          onClick={onNewDatabase}
+          onClick={() => onNewDatabase()}
           className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-white/10 transition-colors"
           style={{ color: T.textoSuave }}
           title="Nova estante"
@@ -378,6 +302,7 @@ export default function Sidebar({ onNewPage, onNewDatabase, libraryId }) {
           <Database size={13} />
         </button>
       </div>
-    </div>
+    </aside>
+    </>
   )
 }

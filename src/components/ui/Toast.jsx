@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react'
+import React, { createContext, useContext, useState, useCallback, useMemo } from 'react'
 
 const ToastContext = createContext(null)
 
@@ -15,18 +15,19 @@ export function ToastProvider({ children }) {
     }, duration)
   }, [])
 
-  const toast = {
+  // Referência estável: quem usa toast em dependências não recarrega a cada aviso
+  const toast = useMemo(() => ({
     info:    (msg, dur) => addToast(msg, 'info', dur),
     success: (msg, dur) => addToast(msg, 'success', dur),
     error:   (msg, dur) => addToast(msg, 'error', dur),
     warn:    (msg, dur) => addToast(msg, 'warn', dur),
-  }
+  }), [addToast])
 
   return (
     <ToastContext.Provider value={toast}>
       {children}
       {/* Portal de toasts */}
-      <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 pointer-events-none">
+      <div role="status" aria-live="polite" className="fixed bottom-6 right-6 z-[70] flex flex-col gap-2 pointer-events-none">
         {toasts.map(t => (
           <div
             key={t.id}

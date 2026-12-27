@@ -2,6 +2,27 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ─── Cores que dependem da superfície ───────────────────────────────
+   Texto secundário precisa ser claro sobre madeira e escuro sobre papel.
+   .papel / .bg-card e .escuro trocam as variáveis para tudo dentro deles. */
+:root, .escuro, .bg-superficie, .bg-fundo, .input-biblioteca {
+  --suave-rgb: 184 160 136;
+  --suave:     #B8A088;
+  --apagado:   #9A8068;
+  --tinta:     #F5EDD6;
+  --link:      #87c8ef;
+  --tag-texto: initial;
+}
+.papel, .bg-card {
+  --suave-rgb: 107 76 59;
+  --suave:     #6B4C3B;
+  --apagado:   #8B6B52;
+  --tinta:     #2C1810;
+  --link:      #1F6288;
+  --tag-texto: #2C1810;
+}
+.papel { color: #2C1810; }
+
 /* ─── Reset e base ───────────────────────────────────────────────── */
 @layer base {
   *, *::before, *::after {
@@ -39,8 +60,11 @@
   /* Seleção de texto */
   ::selection {
     background: rgba(201, 168, 76, 0.35);
-    color: #2C1810;
+    color: inherit;
   }
+
+  select option { background: #2A1F14; color: #F5EDD6; }
+  :focus-visible { outline: 2px solid #C9A84C; outline-offset: 1px; }
 }
 
 /* ─── Componentes reutilizáveis ──────────────────────────────────── */
@@ -92,6 +116,7 @@
     @apply bg-destaque text-card px-4 py-2 rounded
            font-sans font-medium text-sm
            hover:brightness-110 active:brightness-90
+           disabled:opacity-50 disabled:cursor-not-allowed
            transition-all duration-150;
   }
 
@@ -150,9 +175,14 @@
     @apply overflow-x-auto py-2;
   }
 
-  /* Blocos de editor — espaçamento uniforme */
-  [data-block-editor] {
-    @apply outline-none;
+  .rich-bg { border-radius: 2px; padding: 0 2px; }
+
+  /* Área editável: espaços e quebras aparecem como foram digitados */
+  [data-rich] { white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
+  [data-rich]:empty::before {
+    content: attr(data-placeholder);
+    color: rgb(var(--suave-rgb) / 0.55);
+    pointer-events: none;
   }
 
   /* Verde e vermelho como cores de toast/tags (adicionadas ao tema) */

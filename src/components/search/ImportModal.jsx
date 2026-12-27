@@ -12,19 +12,23 @@
 import { useState, useRef } from 'react'
 import { Upload, FileText, Table2, X, Check, AlertCircle, Loader2 } from 'lucide-react'
 import { importMarkdownAsPage, importCSVAsDatabase } from '../../lib/importExport.js'
+import { blockToText } from '../../lib/blocks.js'
+import Modal from '../ui/Modal.jsx'
 
 const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
   destaque:   '#8B4513',
 }
 
-export default function ImportModal({ open, onClose, onImportPage, onImportCSV, schema }) {
-  const [mode, setMode]         = useState('md')    // 'md' | 'csv'
+/** csvTarget: { schema, onImport } da estante aberta, ou null */
+export default function ImportModal({ onClose, onImportPage, csvTarget }) {
+  const schema = csvTarget?.schema
+  const [mode, setMode]         = useState(csvTarget ? 'csv' : 'md')    // 'md' | 'csv'
   const [status, setStatus]     = useState('idle')  // 'idle' | 'loading' | 'done' | 'error'
   const [message, setMessage]   = useState('')
   const [preview, setPreview]   = useState(null)
@@ -66,7 +70,7 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
     }
     if (!schema) {
       setStatus('error')
-      setMessage('Abra um database antes de importar CSV.')
+      setMessage('Abra uma estante antes de importar CSV.')
       return
     }
     setStatus('loading')
@@ -74,7 +78,7 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
       const result = await importCSVAsDatabase(file, schema)
       setPreview(result)
       setStatus('done')
-      setMessage(`${result.items.length} itens prontos para importar`)
+      setMessage(result.items.length === 1 ? '1 item pronto para importar' : `${result.items.length} itens prontos para importar`)
     } catch (err) {
       setStatus('error')
       setMessage(`Erro ao importar: ${err.message}`)
@@ -86,24 +90,16 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
     if (mode === 'md') {
       onImportPage?.(preview)
     } else {
-      onImportCSV?.(preview)
+      csvTarget.onImport(preview)
     }
     onClose()
-    reset()
   }
 
-  if (!open) return null
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.7)' }}
-      onClick={onClose}
-    >
+    <Modal onClose={onClose}>
       <div
         className="relative w-full max-w-md rounded-xl shadow-2xl overflow-hidden"
         style={{ background: T.superficie, border: `1px solid ${T.borda}` }}
-        onClick={e => e.stopPropagation()}
       >
         {/* Header */}
         <div
@@ -117,7 +113,7 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
             </h2>
           </div>
           <button
-            onClick={() => { onClose(); reset() }}
+            onClick={onClose}
             className="p-1 rounded hover:bg-white/10 transition-colors"
             style={{ color: T.textoSuave }}
           >
@@ -130,7 +126,7 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
           <div className="flex gap-2">
             {[
               { key: 'md',  icon: <FileText size={14} />,  label: 'Markdown → Página' },
-              { key: 'csv', icon: <Table2 size={14} />,    label: 'CSV → Database' },
+              { key: 'csv', icon: <Table2 size={14} />,    label: 'CSV → Estante' },
             ].map(t => (
               <button
                 key={t.key}
@@ -149,9 +145,12 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
           </div>
 
           {/* Área de drop / seleção */}
-          <div
-            className="flex flex-col items-center justify-center gap-3 p-6 rounded-lg border-2 border-dashed cursor-pointer transition-colors"
+          <button
+            type="button"
+            className="w-full flex flex-col items-center justify-center gap-3 p-6 rounded-lg border-2 border-dashed cursor-pointer transition-colors hover:bg-white/5"
             style={{ borderColor: T.borda }}
+            onDragOver={e => e.preventDefault()}
+            onDrop={e => { e.preventDefault(); (mode === 'md' ? handleMDFile : handleCSVFile)(e.dataTransfer.files?.[0]) }}
             onClick={() => mode === 'md' ? mdRef.current?.click() : csvRef.current?.click()}
           >
             <Upload size={28} style={{ color: T.textoSuave, opacity: 0.5 }} />
@@ -160,10 +159,10 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
                 {mode === 'md' ? 'Selecionar arquivo Markdown' : 'Selecionar arquivo CSV'}
               </p>
               <p className="text-xs mt-1" style={{ color: T.textoSuave }}>
-                {mode === 'md' ? '.md, .markdown ou .txt' : '.csv (separado por vírgulas)'}
+                {mode === 'md' ? '.md, .markdown ou .txt' : '.csv, com vírgula ou ponto e vírgula'}
               </p>
             </div>
-          </div>
+          </button>
 
           {/* Inputs ocultos */}
           <input
@@ -171,14 +170,14 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
             type="file"
             accept=".md,.markdown,.txt"
             className="hidden"
-            onChange={e => handleMDFile(e.target.files?.[0])}
+            onChange={e => { handleMDFile(e.target.files?.[0]); e.target.value = '' }}
           />
           <input
             ref={csvRef}
             type="file"
             accept=".csv"
             className="hidden"
-            onChange={e => handleCSVFile(e.target.files?.[0])}
+            onChange={e => { handleCSVFile(e.target.files?.[0]); e.target.value = '' }}
           />
 
           {/* Feedback de status */}
@@ -215,7 +214,7 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
               {preview.blocks.slice(0, 5).map(b => (
                 <p key={b.id} className="text-xs truncate font-serif" style={{ color: T.card }}>
                   <span style={{ color: T.ouro, opacity: 0.6 }}>{b.type} </span>
-                  {b.content || '—'}
+                  {blockToText(b) || '—'}
                 </p>
               ))}
               {preview.blocks.length > 5 && (
@@ -232,33 +231,35 @@ export default function ImportModal({ open, onClose, onImportPage, onImportCSV, 
               className="rounded-md p-3"
               style={{ background: `${T.fundo}88` }}
             >
-              <p className="text-xs font-semibold mb-1" style={{ color: T.textoSuave }}>
-                {preview.items.length} itens prontos para adicionar ao database.
-              </p>
-              {preview.items.slice(0, 2).map(item => {
-                const titlePropId = schema?.properties?.find(p => p.type === 'title')?.id
-                const title = titlePropId ? item.properties?.[titlePropId]?.value : null
+              {preview.newProperties.length > 0 && (
+                <p className="text-xs mb-1" style={{ color: T.ouro }}>
+                  Colunas novas, criadas como texto: {preview.newProperties.join(', ')}
+                </p>
+              )}
+              {preview.items.slice(0, 3).map((cells, i) => {
+                const titleId = schema.properties.find(p => p.type === 'title')?.id
                 return (
-                  <p key={item.id} className="text-xs font-serif truncate" style={{ color: T.card }}>
-                    · {title || '(sem título)'}
+                  <p key={i} className="text-xs font-serif truncate" style={{ color: T.card }}>
+                    · {cells[titleId]?.value || '(sem título)'}
                   </p>
                 )
               })}
+              {preview.items.length > 3 && <p className="text-xs" style={{ color: T.textoSuave }}>+ {preview.items.length - 3} itens</p>}
             </div>
           )}
 
           {/* Confirmar */}
-          {status === 'done' && (
+          {status === 'done' && (mode === 'md' || preview.items.length > 0) && (
             <button
               onClick={confirmImport}
               className="w-full py-2.5 rounded-md font-serif text-sm font-semibold transition-colors"
               style={{ background: T.ouro, color: T.fundo }}
             >
-              {mode === 'md' ? '📖 Criar página a partir do arquivo' : '📊 Adicionar itens ao database'}
+              {mode === 'md' ? '📖 Criar página a partir do arquivo' : '📊 Adicionar itens à estante'}
             </button>
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   )
 }

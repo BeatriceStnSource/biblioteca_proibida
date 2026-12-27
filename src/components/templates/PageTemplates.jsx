@@ -16,7 +16,8 @@
  */
 
 import { useState } from 'react'
-import { X, FileText, Plus, ChevronRight } from 'lucide-react'
+import { X, ChevronRight } from 'lucide-react'
+import Modal from '../ui/Modal.jsx'
 
 const T = {
   fundo:      '#1C1610',
@@ -24,7 +25,7 @@ const T = {
   card:       '#F5EDD6',
   cardHover:  '#EDE0C4',
   texto:      '#2C1810',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   destaque:   '#8B4513',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
@@ -46,20 +47,20 @@ const BUILTIN_TEMPLATES = [
     icon: '📖',
     description: 'Estrutura completa para registrar leituras.',
     blocks: [
-      { id: () => crypto.randomUUID(), type: 'h1',     content: 'Título do Livro' },
-      { id: () => crypto.randomUUID(), type: 'callout', content: 'Autor · Ano · Gênero', props: { icon: '📚', color: 'marrom' } },
-      { id: () => crypto.randomUUID(), type: 'h2',     content: 'Sinopse' },
-      { id: () => crypto.randomUUID(), type: 'text',   content: 'Escreva aqui um breve resumo da obra...' },
-      { id: () => crypto.randomUUID(), type: 'h2',     content: 'Impressões' },
-      { id: () => crypto.randomUUID(), type: 'text',   content: 'O que mais me chamou atenção foi...' },
-      { id: () => crypto.randomUUID(), type: 'h2',     content: 'Citações marcantes' },
-      { id: () => crypto.randomUUID(), type: 'quote',  content: 'Adicione aqui uma citação do livro.' },
-      { id: () => crypto.randomUUID(), type: 'h2',     content: 'Avaliação' },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: '⭐ Nota geral:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: '🎯 Recomendo para:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: '📅 Lido em:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'divider', content: '' },
-      { id: () => crypto.randomUUID(), type: 'text',   content: '' },
+      { type: 'h1',     content: 'Título do Livro' },
+      { type: 'callout', content: 'Autor · Ano · Gênero', props: { icon: '📚', color: 'default' } },
+      { type: 'h2',     content: 'Sinopse' },
+      { type: 'text',   content: 'Escreva aqui um breve resumo da obra...' },
+      { type: 'h2',     content: 'Impressões' },
+      { type: 'text',   content: 'O que mais me chamou atenção foi...' },
+      { type: 'h2',     content: 'Citações marcantes' },
+      { type: 'quote',  content: 'Adicione aqui uma citação do livro.' },
+      { type: 'h2',     content: 'Avaliação' },
+      { type: 'bullet', content: '⭐ Nota geral:', props: {} },
+      { type: 'bullet', content: '🎯 Recomendo para:', props: {} },
+      { type: 'bullet', content: '📅 Lido em:', props: {} },
+      { type: 'divider', content: '' },
+      { type: 'text',   content: '' },
     ],
   },
   {
@@ -68,16 +69,16 @@ const BUILTIN_TEMPLATES = [
     icon: '📝',
     description: 'Estrutura padrão para capítulos de uma obra.',
     blocks: [
-      { id: () => crypto.randomUUID(), type: 'h1',    content: 'Capítulo X — Título' },
-      { id: () => crypto.randomUUID(), type: 'callout', content: 'Ponto de vista · Localização · Tempo', props: { icon: '🎬', color: 'azul' } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Cena de abertura' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Desenvolvimento' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Gancho final' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
-      { id: () => crypto.randomUUID(), type: 'divider', content: '' },
-      { id: () => crypto.randomUUID(), type: 'callout', content: 'Notas do autor', props: { icon: '✏️', color: 'amarelo' } },
+      { type: 'h1',    content: 'Capítulo X — Título' },
+      { type: 'callout', content: 'Ponto de vista · Localização · Tempo', props: { icon: '🎬', color: 'azul' } },
+      { type: 'h2',    content: 'Cena de abertura' },
+      { type: 'text',  content: '' },
+      { type: 'h2',    content: 'Desenvolvimento' },
+      { type: 'text',  content: '' },
+      { type: 'h2',    content: 'Gancho final' },
+      { type: 'text',  content: '' },
+      { type: 'divider', content: '' },
+      { type: 'callout', content: 'Notas do autor', props: { icon: '✏️', color: 'amarelo' } },
     ],
   },
   {
@@ -86,22 +87,22 @@ const BUILTIN_TEMPLATES = [
     icon: '🎭',
     description: 'Documenta um personagem em profundidade.',
     blocks: [
-      { id: () => crypto.randomUUID(), type: 'h1',    content: 'Nome do Personagem' },
-      { id: () => crypto.randomUUID(), type: 'callout', content: 'Função na história · Archétipo', props: { icon: '🎭', color: 'roxo' } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Aparência' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Descreva a aparência física...' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Personalidade' },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: 'Traço dominante:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: 'Maior virtude:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: 'Maior falha:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: 'Medo principal:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: 'Desejo principal:', props: {} },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Backstory' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Contexto e história antes da narrativa...' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Arco narrativo' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Como o personagem muda ao longo da história...' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Relações' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Com quem se relaciona e como...' },
+      { type: 'h1',    content: 'Nome do Personagem' },
+      { type: 'callout', content: 'Função na história · Archétipo', props: { icon: '🎭', color: 'roxo' } },
+      { type: 'h2',    content: 'Aparência' },
+      { type: 'text',  content: 'Descreva a aparência física...' },
+      { type: 'h2',    content: 'Personalidade' },
+      { type: 'bullet', content: 'Traço dominante:', props: {} },
+      { type: 'bullet', content: 'Maior virtude:', props: {} },
+      { type: 'bullet', content: 'Maior falha:', props: {} },
+      { type: 'bullet', content: 'Medo principal:', props: {} },
+      { type: 'bullet', content: 'Desejo principal:', props: {} },
+      { type: 'h2',    content: 'Backstory' },
+      { type: 'text',  content: 'Contexto e história antes da narrativa...' },
+      { type: 'h2',    content: 'Arco narrativo' },
+      { type: 'text',  content: 'Como o personagem muda ao longo da história...' },
+      { type: 'h2',    content: 'Relações' },
+      { type: 'text',  content: 'Com quem se relaciona e como...' },
     ],
   },
   {
@@ -110,24 +111,24 @@ const BUILTIN_TEMPLATES = [
     icon: '🗺️',
     description: 'Visão macro da narrativa: atos, viradas e arcos.',
     blocks: [
-      { id: () => crypto.randomUUID(), type: 'h1',    content: 'Mapa da História' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Premissa central da obra...' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Ato I — Apresentação' },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Mundo comum', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Chamado à aventura', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Recusa / hesitação', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Virada — ponto sem retorno', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Ato II — Confronto' },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Escalada de conflito', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Ponto médio (virada interna)', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Crise — tudo piora', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Ato III — Resolução' },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Clímax — confronto final', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'numbered', content: 'Resolução e desenlace', props: { level: 0 } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Temas e Símbolos' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Notas de Worldbuilding' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
+      { type: 'h1',    content: 'Mapa da História' },
+      { type: 'text',  content: 'Premissa central da obra...' },
+      { type: 'h2',    content: 'Ato I — Apresentação' },
+      { type: 'numbered', content: 'Mundo comum', props: { level: 0 } },
+      { type: 'numbered', content: 'Chamado à aventura', props: { level: 0 } },
+      { type: 'numbered', content: 'Recusa / hesitação', props: { level: 0 } },
+      { type: 'numbered', content: 'Virada — ponto sem retorno', props: { level: 0 } },
+      { type: 'h2',    content: 'Ato II — Confronto' },
+      { type: 'numbered', content: 'Escalada de conflito', props: { level: 0 } },
+      { type: 'numbered', content: 'Ponto médio (virada interna)', props: { level: 0 } },
+      { type: 'numbered', content: 'Crise — tudo piora', props: { level: 0 } },
+      { type: 'h2',    content: 'Ato III — Resolução' },
+      { type: 'numbered', content: 'Clímax — confronto final', props: { level: 0 } },
+      { type: 'numbered', content: 'Resolução e desenlace', props: { level: 0 } },
+      { type: 'h2',    content: 'Temas e Símbolos' },
+      { type: 'text',  content: '' },
+      { type: 'h2',    content: 'Notas de Worldbuilding' },
+      { type: 'text',  content: '' },
     ],
   },
   {
@@ -136,33 +137,41 @@ const BUILTIN_TEMPLATES = [
     icon: '📅',
     description: 'Organize metas de escrita semanais ou mensais.',
     blocks: [
-      { id: () => crypto.randomUUID(), type: 'h1',    content: 'Planejamento — [Período]' },
-      { id: () => crypto.randomUUID(), type: 'callout', content: 'Meta de palavras: ____ | Prazo: ____', props: { icon: '🎯', color: 'verde' } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'O que escrever' },
-      { id: () => crypto.randomUUID(), type: 'todo',  content: 'Capítulo X — cena de abertura', props: { checked: false } },
-      { id: () => crypto.randomUUID(), type: 'todo',  content: 'Revisão do Capítulo Y', props: { checked: false } },
-      { id: () => crypto.randomUUID(), type: 'todo',  content: 'Ficha de personagem: Z', props: { checked: false } },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Pesquisa necessária' },
-      { id: () => crypto.randomUUID(), type: 'bullet', content: '', props: {} },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Progresso' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: 'Palavras escritas: 0 / ____' },
-      { id: () => crypto.randomUUID(), type: 'h2',    content: 'Reflexões ao final' },
-      { id: () => crypto.randomUUID(), type: 'text',  content: '' },
+      { type: 'h1',    content: 'Planejamento — [Período]' },
+      { type: 'callout', content: 'Meta de palavras: ____ | Prazo: ____', props: { icon: '🎯', color: 'verde' } },
+      { type: 'h2',    content: 'O que escrever' },
+      { type: 'todo',  content: 'Capítulo X — cena de abertura', props: { checked: false } },
+      { type: 'todo',  content: 'Revisão do Capítulo Y', props: { checked: false } },
+      { type: 'todo',  content: 'Ficha de personagem: Z', props: { checked: false } },
+      { type: 'h2',    content: 'Pesquisa necessária' },
+      { type: 'bullet', content: '', props: {} },
+      { type: 'h2',    content: 'Progresso' },
+      { type: 'text',  content: 'Palavras escritas: 0 / ____' },
+      { type: 'h2',    content: 'Reflexões ao final' },
+      { type: 'text',  content: '' },
     ],
   },
 ]
 
-// Materializa os blocos (executa os id: () => ...)
-function materializeTemplate(tpl) {
-  return {
-    ...tpl,
-    blocks: tpl.blocks.map(b => ({
-      ...b,
-      id: typeof b.id === 'function' ? b.id() : b.id,
-      props: b.props ?? {},
-      children: b.children ?? [],
-    })),
-  }
+const STORAGE_KEY = 'page-templates'
+
+function readCustomTemplates() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? [] } catch { return [] }
+}
+
+/** Guarda os blocos da página como modelo. IDs novos são gerados ao usar. */
+export function saveAsTemplate(title, icon, blocks) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...readCustomTemplates(), {
+      id: crypto.randomUUID(),
+      name: title || 'Modelo sem nome',
+      icon: icon || '📄',
+      description: `Criado a partir de "${title || 'página'}"`,
+      blocks,
+      createdAt: new Date().toISOString(),
+    }]))
+    return true
+  } catch { return false }
 }
 
 // ─── TemplateCard ─────────────────────────────────────────────────
@@ -193,7 +202,7 @@ function TemplateCard({ tpl, onSelect, isCustom, onDelete }) {
             </p>
           )}
         </div>
-        <ChevronRight size={14} style={{ color: T.textoSuave, shrink: 0 }} />
+        <ChevronRight size={14} style={{ color: T.textoSuave, flexShrink: 0 }} />
       </div>
 
       {isCustom && onDelete && (
@@ -212,40 +221,20 @@ function TemplateCard({ tpl, onSelect, isCustom, onDelete }) {
 
 // ─── TemplatePickerModal ──────────────────────────────────────────
 
-export default function TemplatePickerModal({ open, onClose, onSelect }) {
-  const [customTemplates, setCustomTemplates] = useState(() => {
-    try {
-      const saved = localStorage.getItem('page-templates')
-      return saved ? JSON.parse(saved) : []
-    } catch { return [] }
-  })
-
-  function handleSelect(tpl) {
-    const materialized = materializeTemplate(tpl)
-    onSelect(materialized)
-    onClose()
-  }
+export default function TemplatePickerModal({ onClose, onSelect }) {
+  const [customTemplates, setCustomTemplates] = useState(readCustomTemplates)
 
   function deleteCustom(id) {
-    setCustomTemplates(prev => {
-      const next = prev.filter(t => t.id !== id)
-      localStorage.setItem('page-templates', JSON.stringify(next))
-      return next
-    })
+    const next = customTemplates.filter(t => t.id !== id)
+    setCustomTemplates(next)
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { /* sem armazenamento */ }
   }
 
-  if (!open) return null
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.7)' }}
-      onClick={onClose}
-    >
+    <Modal onClose={onClose}>
       <div
         className="relative w-full max-w-2xl max-h-[80vh] flex flex-col rounded-xl shadow-2xl overflow-hidden"
         style={{ background: T.superficie, border: `1px solid ${T.borda}` }}
-        onClick={e => e.stopPropagation()}
       >
         {/* Header */}
         <div
@@ -277,7 +266,7 @@ export default function TemplatePickerModal({ open, onClose, onSelect }) {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
             {BUILTIN_TEMPLATES.map(tpl => (
-              <TemplateCard key={tpl.id} tpl={tpl} onSelect={handleSelect} />
+              <TemplateCard key={tpl.id} tpl={tpl} onSelect={onSelect} />
             ))}
           </div>
 
@@ -292,7 +281,7 @@ export default function TemplatePickerModal({ open, onClose, onSelect }) {
                   <TemplateCard
                     key={tpl.id}
                     tpl={tpl}
-                    onSelect={handleSelect}
+                    onSelect={onSelect}
                     isCustom
                     onDelete={deleteCustom}
                   />
@@ -302,32 +291,6 @@ export default function TemplatePickerModal({ open, onClose, onSelect }) {
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   )
-}
-
-// ─── Hook para salvar página atual como template ──────────────────
-
-export function useSaveAsTemplate() {
-  function saveAsTemplate(title, icon, blocks) {
-    const tpl = {
-      id: crypto.randomUUID(),
-      name: title || 'Modelo sem nome',
-      icon: icon || '📄',
-      description: `Criado a partir de "${title || 'página'}"`,
-      blocks: blocks.map(b => ({
-        ...b,
-        id: () => crypto.randomUUID(),  // será reavaliado ao usar
-      })),
-      createdAt: new Date().toISOString(),
-    }
-    try {
-      const saved = localStorage.getItem('page-templates')
-      const existing = saved ? JSON.parse(saved) : []
-      localStorage.setItem('page-templates', JSON.stringify([...existing, tpl]))
-    } catch { /* ignore */ }
-    return tpl
-  }
-
-  return { saveAsTemplate }
 }

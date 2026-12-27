@@ -1,290 +1,130 @@
 /**
- * RichText.jsx
+ * RichText.jsx — Campo de texto com formatação (contentEditable ⇄ segments)
  *
- * Renderiza um array de `segments` com marks aplicados como spans/links.
- * Também expõe <RichTextEditor> — um contentEditable que serializa para segments.
- *
- * Marks suportados:
- *   string simples: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code'
- *   objeto:         { type: 'color', value: string }
- *                   { type: 'bg', value: string }
- *                   { type: 'link', value: string }
+ * O DOM é do navegador enquanto se digita; o React só o reescreve quando os
+ * segments mudam por fora (desfazer, formatação, dividir bloco), e nesse
+ * caso devolve o cursor ao lugar.
  */
 
-import React, { useRef, useEffect, useCallback } from 'react'
-import { TAG_COLORS } from '../../lib/constants.js'
+import React, { useCallback, useLayoutEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  segmentsToHtml, domToSegments, getSelectionOffsets, setSelectionOffsets,
+} from '../../lib/richText.js'
+import { insertSegments, marksInRange, removeRange, segmentsText, setMark } from '../../lib/blocks.js'
 
-// ─── Paleta de cores de texto/fundo (mesmo do Notion) ─────────────
-export const TEXT_COLORS = {
-  default:  'inherit',
-  cinza:    '#979A9B',
-  marrom:   '#9F6B53',
-  laranja:  '#D9730D',
-  amarelo:  '#CB912F',
-  verde:    '#448361',
-  azul:     '#337EA9',
-  roxo:     '#9065B0',
-  rosa:     '#C14C8A',
-  vermelho: '#D44C47',
-}
-
-export const BG_COLORS = {
-  default:  'transparent',
-  cinza:    '#E3E2E0',
-  marrom:   '#EEE0DA',
-  laranja:  '#FAD9BC',
-  amarelo:  '#FBF3DB',
-  verde:    '#DBEDDB',
-  azul:     '#D3E5EF',
-  roxo:     '#E8DEEE',
-  rosa:     '#F5E0EB',
-  vermelho: '#FFE2DD',
-}
-
-// ─── Serialização: DOM → segments ─────────────────────────────────
+const SHORTCUTS = { b: 'bold', i: 'italic', u: 'underline', e: 'code' }
 
 /**
- * Lê o conteúdo de um contentEditable e retorna array de segments.
- * Esta é a função crítica que conecta o DOM ao nosso schema.
+ * Liga/desliga uma mark na seleção. value: undefined alterna; null remove;
+ * outro valor aplica (cor, link). Retorna false se não há texto selecionado.
  */
-export function domToSegments(el) {
-  const segments = []
-
-  function walk(node, inheritedMarks = []) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.textContent
-      if (text) {
-        segments.push({ text, marks: [...inheritedMarks] })
-      }
-      return
-    }
-
-    if (node.nodeType !== Node.ELEMENT_NODE) return
-
-    const tag = node.tagName.toLowerCase()
-    const marks = [...inheritedMarks]
-
-    if (tag === 'strong' || tag === 'b') marks.push('bold')
-    if (tag === 'em' || tag === 'i')     marks.push('italic')
-    if (tag === 'u')                      marks.push('underline')
-    if (tag === 's' || tag === 'del')     marks.push('strikethrough')
-    if (tag === 'code')                   marks.push('code')
-    if (tag === 'br') {
-      segments.push({ text: '\n', marks: [...inheritedMarks] })
-      return
-    }
-    if (tag === 'a') {
-      const href = node.getAttribute('href') || ''
-      marks.push({ type: 'link', value: href })
-    }
-    if (tag === 'span') {
-      const color = node.style.color
-      const bg    = node.style.backgroundColor
-      if (color) marks.push({ type: 'color', value: rgbToName(color) || color })
-      if (bg)    marks.push({ type: 'bg',    value: rgbToName(bg) || bg })
-    }
-
-    for (const child of node.childNodes) {
-      walk(child, marks)
-    }
-  }
-
-  walk(el)
-
-  // Limpa segmentos vazios
-  return segments.filter(s => s.text !== '')
+export function applyMark(el, type, value, offsets = getSelectionOffsets(el)) {
+  if (!el?.richText || !offsets || offsets.start === offsets.end) return false
+  const segments = el.richText.get()
+  const active   = marksInRange(segments, offsets.start, offsets.end)[type]
+  el.richText.set(setMark(segments, offsets.start, offsets.end, type, value === undefined ? !active : value))
+  return true
 }
 
-function rgbToName(rgb) {
-  // Tenta mapear rgb() de volta para nome (melhor esforço)
-  const hex = rgbToHex(rgb)
-  for (const [name, color] of Object.entries(TEXT_COLORS)) {
-    if (color.toLowerCase() === hex?.toLowerCase()) return name
-  }
-  for (const [name, color] of Object.entries(BG_COLORS)) {
-    if (color.toLowerCase() === hex?.toLowerCase()) return name
-  }
-  return null
-}
-
-function rgbToHex(rgb) {
-  const m = rgb.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/)
-  if (!m) return rgb
-  return '#' + [m[1], m[2], m[3]].map(n => (+n).toString(16).padStart(2, '0')).join('')
-}
-
-// ─── Serialização: segments → HTML ────────────────────────────────
-
-/**
- * Converte segments para HTML que o contentEditable vai renderizar.
- */
-export function segmentsToHtml(segments = []) {
-  if (!segments.length) return ''
-
-  return segments.map(({ text, marks }) => {
-    let html = escapeHtml(text).replace(/\n/g, '<br>')
-
-    // Aplicar marks de dentro para fora
-    const sortedMarks = [...marks].reverse()
-    for (const mark of sortedMarks) {
-      if (mark === 'bold')          html = `<strong>${html}</strong>`
-      else if (mark === 'italic')   html = `<em>${html}</em>`
-      else if (mark === 'underline')html = `<u>${html}</u>`
-      else if (mark === 'strikethrough') html = `<s>${html}</s>`
-      else if (mark === 'code')     html = `<code class="rich-code">${html}</code>`
-      else if (typeof mark === 'object') {
-        if (mark.type === 'link') {
-          html = `<a href="${escapeAttr(mark.value)}" class="rich-link" target="_blank" rel="noopener">${html}</a>`
-        } else if (mark.type === 'color') {
-          const color = TEXT_COLORS[mark.value] || mark.value
-          html = `<span style="color:${color}">${html}</span>`
-        } else if (mark.type === 'bg') {
-          const bg = BG_COLORS[mark.value] || mark.value
-          html = `<span style="background-color:${bg};border-radius:2px;padding:0 2px">${html}</span>`
-        }
-      }
-    }
-    return html
-  }).join('')
-}
-
-function escapeHtml(str) {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
-
-function escapeAttr(str) {
-  return str.replace(/"/g, '&quot;')
-}
-
-// ─── Componente de renderização estática ──────────────────────────
-
-/**
- * Renderiza segments em modo leitura (não-editável).
- */
-export function RichText({ segments = [], className = '' }) {
-  if (!segments.length) return null
-  return (
-    <span
-      className={className}
-      dangerouslySetInnerHTML={{ __html: segmentsToHtml(segments) }}
-    />
-  )
-}
-
-// ─── Componente de edição ─────────────────────────────────────────
-
-/**
- * Editor de texto rico baseado em contentEditable.
- * Salva segments no onChange.
- *
- * Props:
- *   segments        — valor controlado
- *   onChange(segs)  — chamado ao editar
- *   placeholder     — texto de placeholder
- *   className       — classes extras
- *   onKeyDown       — handler de teclado do bloco pai
- *   autoFocus       — focar ao montar
- *   singleLine      — impede Enter (para títulos, etc.)
- */
 export function RichTextEditor({
-  segments = [],
-  onChange,
-  placeholder = 'Escreva algo…',
-  className = '',
-  onKeyDown,
-  autoFocus = false,
-  singleLine = false,
+  segments = [], onChange, onKeyDown, onPasteLines, onPasteFiles,
+  placeholder = '', className = '', style,
 }) {
-  const ref = useRef(null)
-  const composingRef = useRef(false) // IME composition
-  const isInternalUpdate = useRef(false)
+  const ref       = useRef(null)
+  const last      = useRef(null)     // segments que o DOM mostra agora
+  const composing = useRef(false)
+  const navigate  = useNavigate()
 
-  // Sincroniza DOM quando segments mudam externamente
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current
-    if (!el || isInternalUpdate.current) return
-
-    const newHtml = segmentsToHtml(segments)
-    if (el.innerHTML !== newHtml) {
-      // Salva e restaura posição do cursor
-      const sel = window.getSelection()
-      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null
-
-      el.innerHTML = newHtml
-
-      if (range && el.contains(document.activeElement)) {
-        try { sel.removeAllRanges(); sel.addRange(range) } catch {}
-      }
-    }
+    if (segments === last.current) return
+    last.current = segments
+    const html = segmentsToHtml(segments)
+    if (el.innerHTML === html) return
+    const caret = document.activeElement === el ? getSelectionOffsets(el) : null
+    el.innerHTML = html
+    if (caret) setSelectionOffsets(el, caret.start, caret.end)
   }, [segments])
 
-  useEffect(() => {
-    if (autoFocus && ref.current) {
-      ref.current.focus()
-      // Posiciona cursor no final
-      const range = document.createRange()
-      range.selectNodeContents(ref.current)
-      range.collapse(false)
-      const sel = window.getSelection()
-      sel.removeAllRanges()
-      sel.addRange(range)
-    }
-  }, [autoFocus])
+  const emit = useCallback((next) => { onChange(next) }, [onChange])
 
-  const handleInput = useCallback(() => {
-    if (composingRef.current) return
-    if (!ref.current || !onChange) return
+  // Acesso para a barra de formatação e o menu "/"
+  useLayoutEffect(() => {
+    ref.current.richText = { get: () => last.current ?? [], set: emit }
+  }, [emit])
 
-    isInternalUpdate.current = true
-    const newSegments = domToSegments(ref.current)
-    onChange(newSegments)
-    // Reset depois do próximo render
-    requestAnimationFrame(() => { isInternalUpdate.current = false })
-  }, [onChange])
+  function handleInput() {
+    if (composing.current) return
+    const el   = ref.current
+    const next = domToSegments(el)
+    if (next.length === 0 && el.innerHTML) el.innerHTML = ''   // remove <br> residual
+    last.current = next
+    emit(next)
+  }
 
-  const handleKeyDown = useCallback((e) => {
-    if (singleLine && e.key === 'Enter') {
-      e.preventDefault()
-      return
+  function handleKeyDown(e) {
+    if (e.nativeEvent.isComposing) return
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key  = e.key.toLowerCase()
+      const mark = e.shiftKey ? (key === 's' ? 'strikethrough' : null) : SHORTCUTS[key]
+      if (mark && applyMark(ref.current, mark)) { e.preventDefault(); return }
+      if (mark === 'code') e.preventDefault()
     }
     onKeyDown?.(e)
-  }, [onKeyDown, singleLine])
+  }
 
-  const handlePaste = useCallback((e) => {
+  function handlePaste(e) {
+    const el    = ref.current
+    const files = [...e.clipboardData.files]
+    const text  = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
     e.preventDefault()
-    const text = e.clipboardData.getData('text/plain')
-    document.execCommand('insertText', false, text)
-  }, [])
+    if (files.length && !text && onPasteFiles) { onPasteFiles(files); return }
 
-  const isEmpty = !segments.length || segments.every(s => !s.text)
+    const sel = getSelectionOffsets(el)
+    if (!sel || !text) return
+    const url = /^https?:\/\/\S+$/.test(text.trim()) ? text.trim() : null
+
+    if (url && sel.start !== sel.end) { applyMark(el, 'link', url, sel); return }
+    if (text.trim().includes('\n') && onPasteLines) { onPasteLines(text, sel); return }
+
+    const clean = text.replace(/\n+$/, '')
+    const base  = removeRange(last.current, sel.start, sel.end)
+    const next  = insertSegments(base, sel.start, [{ text: clean, marks: url ? [{ type: 'link', value: url }] : [] }])
+    // Escreve direto no DOM para o cursor ficar depois do texto colado
+    el.innerHTML = segmentsToHtml(next)
+    last.current = next
+    setSelectionOffsets(el, sel.start + clean.length)
+    emit(next)
+  }
+
+  function handleClick(e) {
+    const link = e.target.closest('a[href]')
+    if (!link || !window.getSelection()?.isCollapsed) return
+    e.preventDefault()
+    const href = link.getAttribute('href')
+    if (href.startsWith('/')) navigate(href)
+    else window.open(href, '_blank', 'noopener')
+  }
 
   return (
     <div
       ref={ref}
+      data-rich
+      role="textbox"
+      aria-multiline="true"
+      aria-label={placeholder}
       contentEditable
       suppressContentEditableWarning
       onInput={handleInput}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
-      onCompositionStart={() => { composingRef.current = true }}
-      onCompositionEnd={() => {
-        composingRef.current = false
-        handleInput()
-      }}
-      data-placeholder={isEmpty ? placeholder : undefined}
-      className={`
-        outline-none break-words
-        empty:before:content-[attr(data-placeholder)]
-        empty:before:text-texto-suave/50
-        empty:before:pointer-events-none
-        ${className}
-      `}
-      style={{ minHeight: '1.5em' }}
-      dangerouslySetInnerHTML={undefined}
+      onClick={handleClick}
+      onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={() => { composing.current = false; handleInput() }}
+      data-placeholder={segmentsText(segments) ? undefined : placeholder}
+      className={className}
+      style={{ minHeight: '1.5em', ...style }}
     />
   )
 }
-

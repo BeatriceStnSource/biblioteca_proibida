@@ -1,260 +1,187 @@
 /**
- * PageEditor.jsx
+ * PageEditor.jsx — Carrega, edita e salva uma página
  *
- * Tela principal de edição de uma página.
- * Integra: PageHeader, BlockList, InlineToolbar, SlashMenu,
- * autoSave e carregamento do arquivo do Drive.
+ * Abertura: mostra a cópia local na hora e depois confere o Drive. Um
+ * rascunho que não chegou a ser enviado (aba fechada, sem internet) é
+ * recuperado; se o Drive tiver algo mais novo, o rascunho vai ao histórico.
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
 
-import { PageHeader }   from './PageHeader.jsx'
-import { BlockList }    from './BlockList.jsx'
-import { SlashMenu }    from './SlashMenu.jsx'
-import { InlineToolbar } from './InlineToolbar.jsx'
+import { PageHeader }  from './PageHeader.jsx'
+import BlockEditor     from './BlockEditor.jsx'
+import PageEditorShell from './PageEditorShell.jsx'
+import Loading         from '../ui/Loading.jsx'
 
-import { useAutoSave }   from '../../hooks/useAutoSave.js'
-import { readFile }      from '../../lib/drive.js'
+import { useAutoSave }      from '../../hooks/useAutoSave.js'
+import { useLibrary }       from '../../contexts/LibraryContext.jsx'
+import { useNavigation }    from '../../contexts/NavigationContext.jsx'
+import { useCollaboration } from '../../contexts/CollaborationContext.jsx'
+import { useShell }         from '../../contexts/ShellContext.js'
+import { useToast }         from '../ui/Toast.jsx'
+import { readFile }         from '../../lib/drive.js'
 import { getCachedPage, cachePage } from '../../lib/cache.js'
-import { createBlock, normalizeBlocks } from '../../lib/blocks.js'
-import { BLOCK_TYPES }   from '../../lib/constants.js'
+import { createBlock, normalizeBlocks, blocksToText } from '../../lib/blocks.js'
 
-// ─── Estado inicial de uma página nova ────────────────────────────
-function newPageData() {
-  return {
-    id:        crypto.randomUUID(),
-    title:     '',
-    icon:      '📄',
-    cover:     null,
-    blocks:    [createBlock(BLOCK_TYPES.TEXT)],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  }
+function normalize(data) {
+  const blocks = normalizeBlocks(data.blocks)
+  return { ...data, title: data.title ?? '', blocks: blocks.length ? blocks : [createBlock()] }
 }
 
-// ─── Componente ───────────────────────────────────────────────────
-
 export default function PageEditor() {
-  const { libId, pageId } = useParams()
-  const navigate          = useNavigate()
+  const { pageId } = useParams()
+  return <Editor key={pageId} pageId={pageId} />
+}
 
-  const [page,    setPage]    = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error,   setError]   = useState(null)
+function Editor({ pageId }) {
+  const { libId, meta, patchPage, deletePage } = useLibrary()
+  const { saveVersion }          = useNavigation()
+  const { getBlockCommentCount } = useCollaboration()
+  const shell    = useShell()
+  const navigate = useNavigate()
+  const toast    = useToast()
 
-  // Slash menu
-  const [slashMenu, setSlashMenu]   = useState(null) // { top, left, afterId, query }
-  const [slashQuery, setSlashQuery] = useState('')
+  const [page, setPage]   = useState(null)
+  const [error, setError] = useState(null)
+  const pageRef = useRef(null)
+  const edited  = useRef(false)
+  const bodyRef = useRef(null)
 
-  // Ref do container do editor (para InlineToolbar)
-  const editorRef = useRef(null)
+  const show = useCallback((next) => {
+    pageRef.current = next
+    setPage(next)
+  }, [])
 
-  // ── Carrega página do Drive / cache ────────────────────────────
+  // ── Salvamento ─────────────────────────────────────────────────
+  const { status, lastSaved, markDirty, flush } = useAutoSave(pageId, pageRef, saved => {
+    pageRef.current = { ...pageRef.current, updatedAt: saved.updatedAt }
+    patchPage(pageId, { text: blocksToText(saved.blocks), modifiedTime: saved.updatedAt })
+    saveVersion(pageId, saved.blocks)
+  })
+
+  const edit = useCallback((patch) => {
+    if (!edited.current) {
+      edited.current = true
+      saveVersion(pageId, pageRef.current.blocks, { label: 'Antes de editar' })
+    }
+    show({ ...pageRef.current, ...patch })
+    markDirty()
+    if ('title' in patch || 'icon' in patch) patchPage(pageId, patch)
+  }, [markDirty, pageId, patchPage, saveVersion, show])
+
+  // ── Carregamento ───────────────────────────────────────────────
   useEffect(() => {
-    if (!pageId) return
     let cancelled = false
 
     async function load() {
-      setLoading(true)
-      setError(null)
+      const cached = await getCachedPage(pageId)
+      if (cancelled) return
+      if (cached) show(normalize(cached.data))
 
+      let remote
       try {
-        // 1. Cache local primeiro
-        const cached = await getCachedPage(pageId)
-        if (cached && !cancelled) {
-          setPage({ ...cached, blocks: normalizeBlocks(cached.blocks ?? []) })
-          setLoading(false)
-        }
-
-        // 2. Drive (sempre busca para ter a versão mais recente)
-        const data = await readFile(pageId)
-        if (!cancelled) {
-          const normalized = { ...data, blocks: normalizeBlocks(data.blocks ?? []) }
-          setPage(normalized)
-          await cachePage(pageId, normalized)
-          setLoading(false)
-        }
+        remote = normalize(await readFile(pageId))
       } catch (err) {
         console.error('[PageEditor] Erro ao carregar:', err)
-        if (!cancelled) {
-          setError('Não foi possível carregar a página. Verifique sua conexão.')
-          setLoading(false)
-        }
-      }
-    }
-
-    load()
-    return () => { cancelled = true }
-  }, [pageId])
-
-  // ── Auto-save ──────────────────────────────────────────────────
-  const { saving, lastSaved, error: saveError } = useAutoSave(
-    pageId,
-    page,
-    !loading && !!page
-  )
-
-  // ── Patch da página ────────────────────────────────────────────
-  const patchPage = useCallback((patch) => {
-    setPage(prev => prev ? { ...prev, ...patch } : prev)
-  }, [])
-
-  // ── Blocos ─────────────────────────────────────────────────────
-  const handleBlocksChange = useCallback((newBlocks) => {
-    setPage(prev => prev ? { ...prev, blocks: newBlocks } : prev)
-  }, [])
-
-  // ── Slash menu ─────────────────────────────────────────────────
-  useEffect(() => {
-    function handleKeyDown(e) {
-      // Abre menu ao digitar /
-      if (e.key === '/' && !slashMenu) {
-        // Só abre se o foco está em um bloco de texto
-        const active = document.activeElement
-        if (active && active.contentEditable === 'true') {
-          const rect  = active.getBoundingClientRect()
-          const edRect = editorRef.current?.getBoundingClientRect() ?? { top: 0, left: 0 }
-          setSlashMenu({
-            top:  rect.bottom - edRect.top + 4,
-            left: rect.left   - edRect.left,
-          })
-          setSlashQuery('')
-        }
+        if (cancelled) return
+        if (err.status === 404) setError('Esta página não existe mais ou foi para a lixeira.')
+        else if (cached) toast.warn('Sem conexão com o Drive. Mostrando a cópia deste navegador.')
+        else setError('Não foi possível carregar a página. Verifique sua conexão.')
         return
       }
+      if (cancelled) return
 
-      if (slashMenu) {
-        if (e.key === 'Escape') { setSlashMenu(null); return }
-
-        // Captura texto digitado após / para filtrar o menu
-        if (e.key === 'Backspace') {
-          setSlashQuery(q => {
-            if (q.length === 0) { setSlashMenu(null); return q }
-            return q.slice(0, -1)
-          })
-        } else if (e.key.length === 1) {
-          setSlashQuery(q => q + e.key)
-        }
+      const draft = cached?.pending ? normalize(cached.data) : null
+      if (edited.current) {
+        // Já começou a editar a cópia local: ela continua valendo
+        if (cached.data.updatedAt !== remote.updatedAt) saveVersion(pageId, remote.blocks, { label: 'Versão que estava no Drive', force: true })
+        return
       }
+      if (draft && String(draft.updatedAt ?? '') >= String(remote.updatedAt ?? '')) {
+        edited.current = true
+        show(draft)
+        markDirty()
+        toast.info('Recuperamos alterações que ainda não tinham sido salvas no Drive.')
+        return
+      }
+      if (draft) {
+        saveVersion(pageId, draft.blocks, { label: 'Rascunho não enviado', force: true })
+        toast.warn('Esta página foi alterada em outro lugar. Seu rascunho está no histórico de versões.', 7000)
+      }
+      show(remote)
+      cachePage(pageId, remote)
     }
+    load()
+    return () => { cancelled = true }
+  }, [pageId, markDirty, saveVersion, show, toast])
 
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [slashMenu])
+  // ── Ações ──────────────────────────────────────────────────────
 
-  function handleSlashSelect(blockType) {
-    if (!page) return
-    setSlashMenu(null)
+  async function handleSave() {
+    try {
+      await flush()
+      await saveVersion(pageId, pageRef.current.blocks, { label: 'Salvo manualmente', force: true })
+    } catch { toast.error('Não foi possível salvar no Drive. Uma cópia está guardada neste navegador.') }
+  }
 
-    // Remove o "/" que ativou o menu e adiciona bloco do tipo escolhido
-    // (o BlockList vai inserir após o bloco focado)
-    const blocks = page.blocks ?? []
-    const active = document.activeElement
-    const blockEl = active?.closest('[data-block-id]')
-    const blockId = blockEl?.dataset?.blockId
+  async function handleRestore(blocks) {
+    await saveVersion(pageId, pageRef.current.blocks, { label: 'Antes de restaurar', force: true })
+    edit({ blocks: normalizeBlocks(blocks) })
+    toast.success('Versão restaurada.')
+  }
 
-    if (blockId) {
-      // Substitui o bloco atual se estava vazio, senão insere depois
-      const currentBlock = blocks.find(b => b.id === blockId)
-      const isEmpty = !currentBlock?.segments?.length || currentBlock.segments.every(s => !s.text)
-
-      if (isEmpty) {
-        const updated = blocks.map(b =>
-          b.id === blockId ? { ...b, type: blockType, segments: [], props: {} } : b
-        )
-        handleBlocksChange(updated)
-      } else {
-        const newBlock = createBlock(blockType)
-        const idx = blocks.findIndex(b => b.id === blockId)
-        const updated = [
-          ...blocks.slice(0, idx + 1),
-          newBlock,
-          ...blocks.slice(idx + 1),
-        ]
-        handleBlocksChange(updated)
-      }
-    } else {
-      // Sem bloco focado — adiciona ao final
-      handleBlocksChange([...blocks, createBlock(blockType)])
+  async function handleDelete() {
+    if (!window.confirm(`Mover "${page.title || 'Sem título'}" para a lixeira do Google Drive?\n\nVocê pode recuperar por lá em até 30 dias.`)) return
+    try {
+      await deletePage(pageId)
+      toast.info('Página movida para a lixeira do Drive.')
+      navigate(`/biblioteca/${libId}`)
+    } catch {
+      toast.error('Não foi possível excluir a página.')
     }
   }
+
+  const commentCount = useCallback(id => getBlockCommentCount(pageId, id), [getBlockCommentCount, pageId])
+  const handleBlocks = useCallback(blocks => edit({ blocks }), [edit])
 
   // ── Render ─────────────────────────────────────────────────────
 
-  if (loading && !page) {
+  if (error) {
     return (
-      <div className="min-h-dvh bg-card flex items-center justify-center">
-        <span className="text-4xl animate-pulse">📖</span>
-      </div>
-    )
-  }
-
-  if (error && !page) {
-    return (
-      <div className="min-h-dvh bg-card flex flex-col items-center justify-center gap-4">
+      <div className="h-full bg-fundo flex flex-col items-center justify-center gap-4 p-6 text-center">
         <span className="text-4xl">⚠️</span>
-        <p className="font-sans text-sm text-texto-suave">{error}</p>
-        <button onClick={() => navigate(-1)} className="btn-primario">← Voltar</button>
+        <p className="font-serif text-card">{error}</p>
+        <button onClick={() => navigate(`/biblioteca/${libId}`)} className="btn-primario">← Voltar à biblioteca</button>
       </div>
     )
   }
-
-  if (!page) return null
+  if (!page) return <Loading icon="📖" />
 
   return (
-    <div className="min-h-dvh bg-card">
-      {/* Barra de status */}
-      <div className="fixed top-0 right-0 z-30 flex items-center gap-2 p-3 text-xs font-sans text-texto-suave/60">
-        {saving && <span className="animate-pulse">💾 Salvando…</span>}
-        {!saving && lastSaved && (
-          <span>Salvo {lastSaved.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
-        )}
-        {saveError && <span className="text-red-600">⚠️ {saveError}</span>}
-        <button
-          onClick={() => navigate(-1)}
-          className="ml-3 hover:text-texto transition-colors"
-          title="Voltar"
-        >
-          ← Voltar
-        </button>
-      </div>
-
-      {/* Área principal */}
-      <div
-        ref={editorRef}
-        className="relative max-w-3xl mx-auto px-8 pt-16 pb-32"
-      >
-        <PageHeader
-          icon={page.icon}
-          cover={page.cover}
-          title={page.title}
-          onIconChange={icon   => patchPage({ icon })}
-          onCoverChange={cover => patchPage({ cover })}
-          onTitleChange={title => patchPage({ title })}
-        />
-
-        {/* Editor de blocos */}
-        <div className="relative">
-          <BlockList
-            blocks={page.blocks ?? []}
-            onChange={handleBlocksChange}
+    <PageEditorShell
+      pageId={pageId} page={page} libraryTitle={meta?.name}
+      status={status} lastSaved={lastSaved}
+      onSave={handleSave} onRestore={handleRestore} onDelete={handleDelete}
+    >
+      <div className="min-h-full bg-card">
+        <div ref={bodyRef} className="max-w-3xl mx-auto px-14 max-sm:px-10 pt-10 pb-24">
+          <PageHeader
+            icon={page.icon} cover={page.cover} title={page.title}
+            onIconChange={icon => edit({ icon })}
+            onCoverChange={cover => edit({ cover })}
+            onTitleChange={title => edit({ title })}
+            onEnter={() => bodyRef.current?.querySelector('[data-rich], textarea[data-code]')?.focus()}
+          />
+          <BlockEditor
+            blocks={page.blocks}
+            onChange={handleBlocks}
+            commentCount={commentCount}
+            onOpenComments={shell.openComments}
+            onComment={(block, text) => shell.openComments({ blockId: block.id, text })}
           />
         </div>
-
-        {/* Slash menu */}
-        {slashMenu && (
-          <SlashMenu
-            position={{ top: slashMenu.top, left: slashMenu.left }}
-            initialQuery={slashQuery}
-            onSelect={handleSlashSelect}
-            onClose={() => setSlashMenu(null)}
-          />
-        )}
-
-        {/* Inline toolbar */}
-        <InlineToolbar editorRef={editorRef} />
       </div>
-    </div>
+    </PageEditorShell>
   )
 }

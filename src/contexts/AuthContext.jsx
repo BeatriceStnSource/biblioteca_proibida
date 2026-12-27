@@ -1,137 +1,157 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { GOOGLE_CLIENT_ID, DRIVE_SCOPE } from '../lib/constants.js'
-import { initTokenClient, requestToken, setAccessToken } from '../lib/drive.js'
+import {
+  initTokenClient, requestToken, setAccessToken, onSessionExpired, rejectPendingAuth,
+} from '../lib/drive.js'
+import { clearAll } from '../lib/cache.js'
 
 const AuthContext = createContext(null)
 
-const TOKEN_KEY      = 'biblioteca_token'
-const TOKEN_TIME_KEY = 'biblioteca_token_time'
-const TOKEN_TTL_MS   = 55 * 60 * 1000
+const TOKEN_KEY   = 'biblioteca_token'
+const EXPIRES_KEY = 'biblioteca_token_expires'
+const USER_KEY    = 'biblioteca_user'
+const LEGACY_KEYS = ['biblioteca_token_time']
+const RENEW_BEFORE_MS = 3 * 60 * 1000   // avisa 3min antes de expirar
+
+const ERROR_MESSAGES = {
+  popup_failed_to_open: 'O navegador bloqueou a janela do Google. Libere pop-ups para este site e tente de novo.',
+  popup_closed:         'A janela do Google foi fechada antes de concluir.',
+  access_denied:        'Você precisa autorizar o acesso ao Google Drive para usar a Biblioteca.',
+  missing_scope:        'Marque a permissão do Google Drive na tela de autorização para continuar.',
+}
+
+const store = {
+  get(key)        { try { return localStorage.getItem(key) } catch { return null } },
+  set(key, value) { try { localStorage.setItem(key, value) } catch { /* sem armazenamento */ } },
+  del(key)        { try { localStorage.removeItem(key) } catch { /* sem armazenamento */ } },
+}
+
+function readSavedSession() {
+  const token   = store.get(TOKEN_KEY)
+  const expires = Number(store.get(EXPIRES_KEY) ?? 0)
+  let user = null
+  try { user = JSON.parse(store.get(USER_KEY)) } catch { /* ignora */ }
+  return token && expires > Date.now() ? { token, expires, user } : { token: null, expires: 0, user }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser]           = useState(null)
-  const [token, setToken]         = useState(null)
-  const [gapiReady, setGapiReady] = useState(false)
-  const [gisReady, setGisReady]   = useState(false)
-  const [loading, setLoading]     = useState(true)
-  const [error, setError]         = useState(null)
+  // A sessão salva vale na hora: se o token já não servir, o Drive responde
+  // 401 e o aviso de reconexão aparece, sem piscar a tela de login.
+  const [saved] = useState(() => {
+    const s = readSavedSession()
+    if (s.token) setAccessToken(s.token)
+    return s
+  })
+  const [user, setUser]         = useState(saved.token ? saved.user : null)
+  const [token, setToken]       = useState(saved.token)
+  const [expiresAt, setExpires] = useState(saved.expires)
+  const [expired, setExpired]   = useState(false)
+  const [gisReady, setGisReady] = useState(false)
+  const [error, setError]       = useState(null)
+  const hintRef                 = useRef(saved.user?.email)
 
-  function saveToken(accessToken) {
-    localStorage.setItem(TOKEN_KEY, accessToken)
-    localStorage.setItem(TOKEN_TIME_KEY, Date.now().toString())
-  }
-
-  function clearSavedToken() {
-    localStorage.removeItem(TOKEN_KEY)
-    localStorage.removeItem(TOKEN_TIME_KEY)
-  }
-
-  function onTokenReceived(accessToken) {
-    setToken(accessToken)
-    setAccessToken(accessToken)
-    saveToken(accessToken)
-    fetchUserInfo(accessToken)
-  }
-
-  async function fetchUserInfo(accessToken) {
+  const fetchUserInfo = useCallback(async (accessToken) => {
     try {
       const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
+      if (!res.ok) return
       const data = await res.json()
-      if (data.sub) {
-        setUser({ googleId: data.sub, name: data.name, email: data.email, picture: data.picture })
-      }
+      if (!data.sub) return
+      const u = { googleId: data.sub, name: data.name ?? data.email, email: data.email, picture: data.picture }
+      hintRef.current = u.email
+      setUser(u)
+      store.set(USER_KEY, JSON.stringify(u))
     } catch (err) {
       console.error('[Auth] Erro ao buscar userinfo:', err)
     }
-  }
-
-  async function validateAndRestoreToken(saved) {
-    try {
-      const res = await fetch('https://www.googleapis.com/drive/v3/files?pageSize=1', {
-        headers: { Authorization: `Bearer ${saved}` }
-      })
-      if (res.ok) {
-        setToken(saved)
-        setAccessToken(saved)
-        fetchUserInfo(saved)
-      } else {
-        clearSavedToken()
-        setTimeout(() => { try { requestToken('') } catch {} }, 800)
-      }
-    } catch {
-      clearSavedToken()
-      setTimeout(() => { try { requestToken('') } catch {} }, 800)
-    }
-  }
-
-  useEffect(() => {
-    function loadGapi() {
-      if (!window.gapi) { setTimeout(loadGapi, 200); return }
-      window.gapi.load('client', async () => {
-        await window.gapi.client.init({})
-        await window.gapi.client.load(
-          'https://www.googleapis.com/discovery/v1/apis/drive/v3/rest'
-        )
-        setGapiReady(true)
-      })
-    }
-    loadGapi()
   }, [])
 
+  // ── Carrega o Google Identity Services ─────────────────────────
   useEffect(() => {
-    function loadGis() {
-      if (!window.google?.accounts?.oauth2) { setTimeout(loadGis, 200); return }
+    let timer
+    let cancelled = false
+    const startedAt = Date.now()
+    LEGACY_KEYS.forEach(store.del)
 
-      initTokenClient(GOOGLE_CLIENT_ID, DRIVE_SCOPE, onTokenReceived, () => {
-        setLoading(false)
-      })
+    function onSuccess(response) {
+      if (response.scope && !response.scope.includes('drive.file')) {
+        setError(ERROR_MESSAGES.missing_scope)
+        return
+      }
+      const expires = Date.now() + (Number(response.expires_in) || 3600) * 1000
+      store.set(TOKEN_KEY, response.access_token)
+      store.set(EXPIRES_KEY, String(expires))
+      setAccessToken(response.access_token)   // libera chamadas que esperavam reconexão
+      setToken(response.access_token)
+      setExpires(expires)
+      setExpired(false)
+      setError(null)
+      fetchUserInfo(response.access_token)
+    }
 
+    function load() {
+      if (cancelled) return
+      if (!window.google?.accounts?.oauth2) {
+        if (Date.now() - startedAt > 15_000) {
+          setError('Não foi possível carregar o login do Google. Verifique a conexão ou bloqueadores de anúncio e recarregue a página.')
+          return
+        }
+        timer = setTimeout(load, 150)
+        return
+      }
+      initTokenClient(GOOGLE_CLIENT_ID, DRIVE_SCOPE, onSuccess, code =>
+        setError(ERROR_MESSAGES[code] ?? `Não foi possível entrar (${code}).`))
       setGisReady(true)
-
-      const saved     = localStorage.getItem(TOKEN_KEY)
-      const savedTime = parseInt(localStorage.getItem(TOKEN_TIME_KEY) || '0')
-      const age       = Date.now() - savedTime
-
-      if (saved && age < TOKEN_TTL_MS) {
-        validateAndRestoreToken(saved)
-      } else {
-        clearSavedToken()
-        setTimeout(() => { try { requestToken('') } catch {} }, 800)
-      }
     }
-    loadGis()
-  }, [])
+    load()
 
+    onSessionExpired(() => setExpired(true))
+    if (saved.token) fetchUserInfo(saved.token)
+
+    return () => { cancelled = true; clearTimeout(timer); onSessionExpired(null) }
+  }, [fetchUserInfo, saved.token])
+
+  // ── Avisa pouco antes de o token expirar ───────────────────────
   useEffect(() => {
-    if (gapiReady && gisReady) setLoading(false)
-  }, [gapiReady, gisReady])
+    if (!token || !expiresAt) return
+    const t = setTimeout(() => setExpired(true), Math.max(expiresAt - Date.now() - RENEW_BEFORE_MS, 0))
+    return () => clearTimeout(t)
+  }, [token, expiresAt])
 
   const signIn = useCallback(() => {
     setError(null)
-    requestToken('consent')
+    try {
+      requestToken({ loginHint: hintRef.current })
+    } catch (err) {
+      setError(err.message)
+    }
   }, [])
 
   const signOut = useCallback(() => {
-    if (token && window.google?.accounts?.oauth2) {
-      window.google.accounts.oauth2.revoke(token, () => {})
-    }
+    if (token) window.google?.accounts?.oauth2?.revoke(token, () => {})
+    ;[TOKEN_KEY, EXPIRES_KEY, USER_KEY].forEach(store.del)
+    hintRef.current = undefined
+    setAccessToken(null)
+    rejectPendingAuth()
     setUser(null)
     setToken(null)
-    setAccessToken(null)
-    clearSavedToken()
+    setExpired(false)
+    clearAll()   // o conteúdo em cache pertence à conta que saiu
   }, [token])
 
-  return (
-    <AuthContext.Provider value={{
-      user, token,
-      isAuthenticated: Boolean(user && token),
-      loading, error, signIn, signOut,
-    }}>
-      {children}
-    </AuthContext.Provider>
-  )
+  // Formato usado por comentários e presença
+  const currentUser = useMemo(() => user && {
+    id: user.googleId, name: user.name, email: user.email, avatarUrl: user.picture,
+  }, [user])
+
+  const value = useMemo(() => ({
+    user, currentUser, token, expired, error, signIn, signOut,
+    isAuthenticated: Boolean(token),
+    loading: !gisReady && !error,
+  }), [user, currentUser, token, expired, error, signIn, signOut, gisReady])
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

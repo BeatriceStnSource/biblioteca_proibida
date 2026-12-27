@@ -4,17 +4,17 @@
  * Gerencia:
  *  - Árvore de páginas da biblioteca (hierarquia aninhada)
  *  - Página ativa e trail de breadcrumb
- *  - Favoritos (persistidos no Drive via _meta.json)
+ *  - Favoritos e itens expandidos (localStorage, por biblioteca)
  *  - Sidebar aberta/fechada
- *  - Histórico de versões local (por página)
+ *  - Histórico de versões local (IndexedDB, por página)
  *
  * Compatível com GitHub Pages (sem backend).
  */
 
-import {
-  createContext, useContext, useState, useEffect,
-  useCallback, useRef,
-} from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { loadVersions, saveVersions } from '../lib/cache.js'
+import { MAX_VERSIONS, VERSION_INTERVAL_MS } from '../lib/constants.js'
 
 // ─── Context ──────────────────────────────────────────────────────
 
@@ -60,7 +60,7 @@ export function buildBreadcrumb(pageId, pages) {
   const map = Object.fromEntries(pages.map(p => [p.id, p]))
   const trail = []
   let current = map[pageId]
-  while (current) {
+  while (current && !trail.includes(current)) {
     trail.unshift(current)
     current = current.parentId ? map[current.parentId] : null
   }
@@ -69,210 +69,114 @@ export function buildBreadcrumb(pageId, pages) {
 
 // ─── Provider ─────────────────────────────────────────────────────
 
+function readStored(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback }
+}
+function writeStored(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* sem armazenamento */ }
+}
+
 export function NavigationProvider({
   libraryId,
-  accessToken,
-  pages,          // array flat de { id, title, icon, parentId, order, type, ... }
-  databases,      // array de { schema: { id, title, icon } }
-  onPagesChange,  // (newPages) => void — para persistir reordenação
+  activeId,       // página ou estante aberta (vem da URL)
+  pages,          // array flat de { id, title, icon, parentId, order }
+  databases,      // array de { folderId, schema }
+  onPagesChange,  // (newPages) => void — persiste hierarquia e ordem
   children,
 }) {
-  const [sidebarOpen, setSidebarOpen]     = useState(true)
-  const [activePageId, setActivePageId]   = useState(null)
-  const [favorites, setFavorites]         = useState([])   // array de ids
-  const [expandedIds, setExpandedIds]     = useState({})   // { [id]: boolean }
+  const navigate = useNavigate()
+  const favKey = `fav:${libraryId}`
+  const expKey = `expanded:${libraryId}`
+
+  const [sidebarOpen, setSidebarOpen]     = useState(() => window.innerWidth >= 768)
+  const [favorites, setFavorites]         = useState(() => readStored(favKey, []))
+  const [expandedIds, setExpandedIds]     = useState(() => readStored(expKey, {}))
   const [sidebarSearch, setSidebarSearch] = useState('')
+  const [versionsTick, setVersionsTick]   = useState(0)
 
-  // Versões locais: { [pageId]: [{ timestamp, blocks, label }] }
-  const [versions, setVersions] = useState({})
-
-  const saveFavDebounce = useRef(null)
-
-  // ─── Favoritos: persistir em localStorage (sem backend) ─────────
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`fav:${libraryId}`)
-      if (saved) setFavorites(JSON.parse(saved))
-    } catch { /* ignore */ }
-  }, [libraryId])
-
-  function persistFavorites(newFavs) {
-    try {
-      localStorage.setItem(`fav:${libraryId}`, JSON.stringify(newFavs))
-    } catch { /* ignore */ }
-  }
-
-  // ─── Favoritos: expandidos: persistir em localStorage ───────────
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`expanded:${libraryId}`)
-      if (saved) setExpandedIds(JSON.parse(saved))
-    } catch { /* ignore */ }
-  }, [libraryId])
-
-  function persistExpanded(newExpanded) {
-    try {
-      localStorage.setItem(`expanded:${libraryId}`, JSON.stringify(newExpanded))
-    } catch { /* ignore */ }
-  }
-
-  // ─── Árvore de navegação ─────────────────────────────────────────
-
-  const pageTree = buildTree(pages)
-
-  // ─── Breadcrumb ──────────────────────────────────────────────────
-
-  const breadcrumb = activePageId
-    ? buildBreadcrumb(activePageId, pages)
-    : []
+  const pageTree   = useMemo(() => buildTree(pages), [pages])
+  const breadcrumb = useMemo(() => (activeId ? buildBreadcrumb(activeId, pages) : []), [activeId, pages])
 
   // ─── Navegação ───────────────────────────────────────────────────
 
-  function navigateTo(pageId) {
-    setActivePageId(pageId)
-    // Auto-expandir pais
-    const trail = buildBreadcrumb(pageId, pages)
-    const newExpanded = { ...expandedIds }
-    trail.slice(0, -1).forEach(p => { newExpanded[p.id] = true })
-    setExpandedIds(newExpanded)
-    persistExpanded(newExpanded)
-  }
+  const closeOnMobile = useCallback(() => {
+    if (window.innerWidth < 768) setSidebarOpen(false)
+  }, [])
+
+  const openPage = useCallback((pageId) => {
+    navigate(`/biblioteca/${libraryId}/pagina/${pageId}`)
+    closeOnMobile()
+  }, [navigate, libraryId, closeOnMobile])
+
+  const openDatabase = useCallback((folderId, itemId) => {
+    navigate(`/biblioteca/${libraryId}/database/${folderId}${itemId ? `?item=${itemId}` : ''}`)
+    closeOnMobile()
+  }, [navigate, libraryId, closeOnMobile])
+
+  const openLibrary = useCallback(() => navigate(`/biblioteca/${libraryId}`), [navigate, libraryId])
+
+  // Abre os pais da página ativa na árvore
+  const parentsKey = breadcrumb.slice(0, -1).map(p => p.id).join('|')
+  useEffect(() => {
+    if (!parentsKey) return
+    setExpandedIds(prev => ({ ...prev, ...Object.fromEntries(parentsKey.split('|').map(id => [id, true])) }))
+  }, [parentsKey])
+
+  useEffect(() => { writeStored(expKey, expandedIds) }, [expKey, expandedIds])
+  useEffect(() => { writeStored(favKey, favorites) }, [favKey, favorites])
 
   // ─── Sidebar ─────────────────────────────────────────────────────
 
-  function toggleSidebar() { setSidebarOpen(o => !o) }
-
-  function toggleExpanded(id) {
-    setExpandedIds(prev => {
-      const next = { ...prev, [id]: !prev[id] }
-      persistExpanded(next)
-      return next
-    })
-  }
+  const toggleSidebar  = useCallback(() => setSidebarOpen(o => !o), [])
+  const toggleExpanded = useCallback((id) => setExpandedIds(prev => ({ ...prev, [id]: !prev[id] })), [])
+  const expand         = useCallback((id) => setExpandedIds(prev => ({ ...prev, [id]: true })), [])
 
   // ─── Favoritos ───────────────────────────────────────────────────
 
-  function toggleFavorite(pageId) {
-    setFavorites(prev => {
-      const next = prev.includes(pageId)
-        ? prev.filter(id => id !== pageId)
-        : [...prev, pageId]
-      persistFavorites(next)
-      return next
-    })
-  }
+  const toggleFavorite = useCallback((id) => {
+    setFavorites(prev => (prev.includes(id) ? prev.filter(f => f !== id) : [...prev, id]))
+  }, [])
+  const isFavorite = useCallback((id) => favorites.includes(id), [favorites])
 
-  function isFavorite(pageId) {
-    return favorites.includes(pageId)
-  }
+  // ─── Filtro da sidebar ───────────────────────────────────────────
 
-  // ─── Reordenar páginas (drag & drop na sidebar) ──────────────────
-
-  function reorderPages(newPagesFlat) {
-    onPagesChange?.(newPagesFlat)
-  }
-
-  function movePage(pageId, newParentId, newIndex) {
-    const others = pages.filter(p => p.parentId === newParentId && p.id !== pageId)
-    others.splice(newIndex, 0, { id: pageId })
-    const updatedPages = pages.map(p => {
-      if (p.id === pageId) return { ...p, parentId: newParentId ?? null }
-      return p
-    })
-    // Reatribuir order dentro do novo pai
-    let order = 0
-    const final = updatedPages.map(p => {
-      if (p.parentId === newParentId) {
-        const idx = others.findIndex(o => o.id === p.id)
-        return { ...p, order: idx >= 0 ? idx : order++ }
-      }
-      return p
-    })
-    onPagesChange?.(final)
-  }
-
-  // ─── Filtro de sidebar ───────────────────────────────────────────
-
-  const sidebarFiltered = sidebarSearch.trim().length > 0
-    ? pages.filter(p =>
-        (p.title ?? 'Sem título').toLowerCase()
-          .includes(sidebarSearch.toLowerCase())
-      )
+  const query = sidebarSearch.trim().toLowerCase()
+  const sidebarFiltered = query
+    ? [
+        ...pages.filter(p => (p.title || 'Sem título').toLowerCase().includes(query)),
+        ...databases.filter(d => (d.schema.title ?? '').toLowerCase().includes(query))
+          .map(d => ({ id: d.folderId, title: d.schema.title, icon: d.schema.icon, type: 'database' })),
+      ]
     : null   // null = mostrar árvore normal
 
-  // ─── Histórico de versões (local) ────────────────────────────────
+  // ─── Histórico de versões (IndexedDB, neste navegador) ───────────
 
   /**
-   * Salva uma snapshot dos blocos de uma página.
-   * Mantém as últimas 30 versões por página.
+   * Guarda um snapshot dos blocos. Automáticos são espaçados
+   * (VERSION_INTERVAL_MS); force ignora o intervalo.
    */
-  function saveVersion(pageId, blocks, label = '') {
-    setVersions(prev => {
-      const history = prev[pageId] ?? []
-      const snapshot = {
-        id: crypto.randomUUID(),
-        timestamp: new Date().toISOString(),
-        label: label || new Date().toLocaleString('pt-BR'),
-        blocks: JSON.parse(JSON.stringify(blocks)),  // deep copy
-      }
-      const updated = [snapshot, ...history].slice(0, 30)
-      return { ...prev, [pageId]: updated }
-    })
-  }
-
-  /**
-   * Retorna versões de uma página, mais recente primeiro.
-   */
-  function getVersions(pageId) {
-    return versions[pageId] ?? []
-  }
-
-  /**
-   * Retorna os blocos de uma versão específica.
-   */
-  function getVersion(pageId, versionId) {
-    return (versions[pageId] ?? []).find(v => v.id === versionId) ?? null
-  }
+  const saveVersion = useCallback(async (pageId, blocks, { label = '', force = false } = {}) => {
+    const history = await loadVersions(pageId)
+    const last = history[0]
+    if (last && !force && Date.now() - new Date(last.timestamp) < VERSION_INTERVAL_MS) return
+    if (last && JSON.stringify(last.blocks) === JSON.stringify(blocks)) return
+    await saveVersions(pageId, [
+      { id: crypto.randomUUID(), timestamp: new Date().toISOString(), label, blocks },
+      ...history,
+    ].slice(0, MAX_VERSIONS))
+    setVersionsTick(t => t + 1)
+  }, [])
 
   // ─── Context value ────────────────────────────────────────────────
 
   const value = {
-    // Estado
-    sidebarOpen,
-    activePageId,
-    breadcrumb,
-    pageTree,
-    pages,
-    databases,
-    expandedIds,
-    favorites,
-    sidebarSearch,
-    sidebarFiltered,
-
-    // Ações — layout
-    toggleSidebar,
-    setSidebarOpen,
-
-    // Ações — navegação
-    navigateTo,
-    setActivePageId,
-
-    // Ações — sidebar
-    toggleExpanded,
-    setSidebarSearch,
-
-    // Ações — favoritos
-    toggleFavorite,
-    isFavorite,
-
-    // Ações — reordenação
-    reorderPages,
-    movePage,
-
-    // Ações — histórico
-    saveVersion,
-    getVersions,
-    getVersion,
+    sidebarOpen, activeId, breadcrumb, pageTree, pages, databases,
+    expandedIds, favorites, sidebarSearch, sidebarFiltered, versionsTick,
+    toggleSidebar, openPage, openDatabase, openLibrary,
+    toggleExpanded, expand, setSidebarSearch,
+    toggleFavorite, isFavorite,
+    reorderPages: onPagesChange,
+    saveVersion, getVersions: loadVersions,
   }
 
   return (

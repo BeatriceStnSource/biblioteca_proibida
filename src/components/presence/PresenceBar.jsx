@@ -30,7 +30,7 @@ const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   destaque:   '#8B4513',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
@@ -40,7 +40,7 @@ const T = {
 // ─── Paleta de cores para avatares sem foto ───────────────────────
 
 const AVATAR_COLORS = [
-  '#8B4513', '#6B4C3B', '#C9A84C', '#5C3D1E',
+  '#8B4513', 'var(--suave)', '#C9A84C', '#5C3D1E',
   '#7C5C2E', '#A0522D', '#D4A76A', '#4A3728',
 ]
 
@@ -83,6 +83,7 @@ function UserAvatar({ user, size = 28, showTooltip = true }) {
           <img
             src={user.avatarUrl}
             alt={user.name}
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
         ) : (
@@ -109,18 +110,13 @@ function UserAvatar({ user, size = 28, showTooltip = true }) {
       {/* Tooltip */}
       {hovered && (
         <div
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg text-xs font-serif whitespace-nowrap z-50 shadow-xl"
+          className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2.5 py-1.5 rounded-lg text-xs font-serif whitespace-nowrap z-50 shadow-xl"
           style={{ background: T.superficie, color: T.card, border: `1px solid ${T.borda}` }}
         >
           <p className="font-semibold">{user.name}</p>
           {user.pageId && (
             <p style={{ color: T.textoSuave }}>Editando agora</p>
           )}
-          {/* Seta */}
-          <span
-            className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent"
-            style={{ borderTopColor: T.borda }}
-          />
         </div>
       )}
     </div>
@@ -193,7 +189,7 @@ export default function PresenceBar({ currentUser, compact = false }) {
         <>
           <div className="fixed inset-0 z-40" onClick={() => setExpanded(false)} />
           <div
-            className="absolute right-0 top-full mt-1 w-56 rounded-xl shadow-2xl z-50 overflow-hidden"
+            className="absolute left-0 top-full mt-1 w-56 rounded-xl shadow-2xl z-50 overflow-hidden"
             style={{ background: T.superficie, border: `1px solid ${T.borda}` }}
           >
             <div
@@ -277,7 +273,7 @@ export function CurrentPagePresence({ pageId }) {
         ))}
       </div>
       {hereUsers.length > 4 && (
-        <span className="text-xs ml-1" style={{ color: '#6B4C3B' }}>
+        <span className="text-xs ml-1" style={{ color: 'var(--suave)' }}>
           +{hereUsers.length - 4}
         </span>
       )}

@@ -1,61 +1,35 @@
 /**
  * cache.js — Cache local usando IndexedDB via idb-keyval
  *
- * Persiste entre sessões. Reduz chamadas ao Drive e melhora a percepção
- * de velocidade ao abrir páginas visitadas recentemente.
+ * page:<id>      última cópia da página; pending=true quando há edição
+ *                que ainda não chegou ao Drive (rascunho)
+ * meta:<id>      título, ícone e texto da página, válidos enquanto o
+ *                modifiedTime do Drive não mudar
+ * versions:<id>  histórico local de versões
+ *
+ * Falhas de IndexedDB (aba anônima, disco cheio) nunca quebram o app.
  */
 
-import { get, set, del, keys } from 'idb-keyval'
+import { get, set, del, clear } from 'idb-keyval'
 
-const PREFIX_PAGE     = 'page:'
-const PREFIX_SCHEMA   = 'schema:'
-const PREFIX_LIBRARY  = 'lib:'
-
-// ─── Páginas ──────────────────────────────────────────────────────
-export async function cachePage(fileId, data) {
-  await set(`${PREFIX_PAGE}${fileId}`, data)
+async function safe(fn, fallback = null) {
+  try { return await fn() } catch { return fallback }
 }
 
-export async function getCachedPage(fileId) {
-  try {
-    return await get(`${PREFIX_PAGE}${fileId}`)
-  } catch {
-    return null
-  }
+export const cachePage      = (fileId, data, pending = false) =>
+  safe(() => set(`page:${fileId}`, { data, pending, savedAt: Date.now() }))
+export const getCachedPage  = async (fileId) => {
+  const entry = await safe(() => get(`page:${fileId}`))
+  if (!entry) return null
+  // Formato antigo guardava a página direto, sem envelope
+  return entry.data ? entry : { data: entry, pending: false }
 }
+export const invalidatePage = (fileId) => safe(() => del(`page:${fileId}`))
 
-export async function invalidatePage(fileId) {
-  await del(`${PREFIX_PAGE}${fileId}`)
-}
+export const cacheMeta     = (fileId, meta) => safe(() => set(`meta:${fileId}`, meta))
+export const getCachedMeta = (fileId) => safe(() => get(`meta:${fileId}`))
 
-// ─── Schemas de database ──────────────────────────────────────────
-export async function cacheSchema(dbId, data) {
-  await set(`${PREFIX_SCHEMA}${dbId}`, data)
-}
+export const saveVersions = (pageId, list) => safe(() => set(`versions:${pageId}`, list))
+export const loadVersions = async (pageId) => (await safe(() => get(`versions:${pageId}`))) ?? []
 
-export async function getCachedSchema(dbId) {
-  try {
-    return await get(`${PREFIX_SCHEMA}${dbId}`)
-  } catch {
-    return null
-  }
-}
-
-// ─── Metadados de biblioteca ──────────────────────────────────────
-export async function cacheLibrary(libId, data) {
-  await set(`${PREFIX_LIBRARY}${libId}`, data)
-}
-
-export async function getCachedLibrary(libId) {
-  try {
-    return await get(`${PREFIX_LIBRARY}${libId}`)
-  } catch {
-    return null
-  }
-}
-
-// ─── Limpar tudo ──────────────────────────────────────────────────
-export async function clearAll() {
-  const allKeys = await keys()
-  await Promise.all(allKeys.map(k => del(k)))
-}
+export const clearAll = () => safe(() => clear())

@@ -13,10 +13,14 @@
  *  - UniqueIdPropConfig  → modal de configuração do Unique ID
  */
 
-import { useState, useMemo } from 'react'
-import { Link2, X, ChevronDown, HelpCircle } from 'lucide-react'
+import { useState, useMemo, useRef } from 'react'
+import { Link2, HelpCircle } from 'lucide-react'
 import { PROPERTY_TYPES, ROLLUP_FUNCTIONS } from '../../lib/constants.js'
-import { getItemTitle } from '../../lib/database.js'
+import { computeDerivedValues, getItemTitle } from '../../lib/database.js'
+import { calculate } from '../../lib/formula.js'
+import { formatComputed } from '../../lib/propValue.js'
+import { useDatabaseContext } from '../../contexts/DatabaseContext.jsx'
+import Popover from '../ui/Popover.jsx'
 
 // ═══════════════════════════════════════════════════════════════════
 // CÉLULAS (uso na tabela / gallery / list)
@@ -31,146 +35,87 @@ import { getItemTitle } from '../../lib/database.js'
  * relatedItems: array de itens do database alvo (pre-carregados pelo DatabaseContext)
  * relatedSchema: schema do database alvo
  */
-export function RelationCell({ value, prop, relatedItems = [], relatedSchema, onChange, readOnly }) {
-  const [open, setOpen] = useState(false)
+export function RelationCell({ value, prop, relatedItems = [], relatedSchema, selfId, onChange, readOnly }) {
+  const [open, setOpen]     = useState(false)
   const [search, setSearch] = useState('')
+  const anchor = useRef(null)
 
-  const linked = Array.isArray(value) ? value : []
+  const linked  = Array.isArray(value) ? value : []
+  const titleOf = item => getItemTitle(item, relatedSchema?.properties)
+  // Usa o título atual do item relacionado; o gravado é só reserva
+  const current = r => { const it = relatedItems.find(i => i.id === r.id); return it ? titleOf(it) : r.title ?? '…' }
 
   const available = useMemo(() => {
-    return (relatedItems ?? []).filter(item => {
-      const title = getItemTitle(item, relatedSchema?.properties ?? [])
-      return title.toLowerCase().includes(search.toLowerCase())
-    })
-  }, [relatedItems, relatedSchema, search])
+    const q = search.trim().toLowerCase()
+    return relatedItems.filter(i => i.id !== selfId && getItemTitle(i, relatedSchema?.properties).toLowerCase().includes(q))
+  }, [relatedItems, relatedSchema, search, selfId])
 
   function toggleItem(item) {
-    const title = getItemTitle(item, relatedSchema?.properties ?? [])
-    const exists = linked.find(r => r.id === item.id)
-    if (exists) {
-      onChange(linked.filter(r => r.id !== item.id))
-    } else {
-      onChange([...linked, { id: item.id, title }])
-    }
-  }
-
-  if (readOnly) {
-    return (
-      <div className="flex flex-wrap gap-1">
-        {linked.map(r => (
-          <span key={r.id} className="text-xs px-1.5 py-0.5 rounded flex items-center gap-1"
-                style={{ background: 'rgba(201,168,76,0.15)', color: '#C9A84C', border: '1px solid rgba(201,168,76,0.3)' }}>
-            <Link2 size={10} /> {r.title ?? r.id}
-          </span>
-        ))}
-        {linked.length === 0 && <span style={{ color: '#5C3D1E', fontSize: 12 }}>—</span>}
-      </div>
-    )
+    onChange(linked.some(r => r.id === item.id)
+      ? linked.filter(r => r.id !== item.id)
+      : [...linked, { id: item.id, title: titleOf(item) }])
   }
 
   return (
-    <div className="relative">
-      {/* Chips dos itens linkados */}
-      <div className="flex flex-wrap gap-1 min-h-[24px] cursor-pointer" onClick={() => setOpen(o => !o)}>
+    <>
+      <button
+        ref={anchor} type="button" disabled={readOnly} onClick={() => setOpen(o => !o)}
+        className="w-full flex flex-wrap gap-1 min-h-[26px] items-center px-1 py-0.5 rounded text-left hover:bg-black/5"
+      >
         {linked.map(r => (
-          <span key={r.id}
-                className="text-xs px-1.5 py-0.5 rounded flex items-center gap-1"
-                style={{ background: 'rgba(201,168,76,0.15)', color: '#C9A84C', border: '1px solid rgba(201,168,76,0.3)' }}>
-            <Link2 size={10} />
-            {r.title ?? r.id}
-            <button onClick={e => { e.stopPropagation(); toggleItem({ id: r.id }) }}
-                    className="hover:opacity-70">
-              <X size={9} />
-            </button>
+          <span key={r.id} className="text-xs px-1.5 py-0.5 rounded flex items-center gap-1 border border-ouro/40 bg-ouro/15" style={{ color: 'var(--tinta)' }}>
+            <Link2 size={10} /> {current(r)}
           </span>
         ))}
         {linked.length === 0 && (
-          <span style={{ color: '#5C3D1E', fontSize: 12 }}>Clique para adicionar</span>
+          <span style={{ color: 'var(--apagado)', fontSize: 12 }}>{prop.targetDatabaseId ? '—' : 'Configure em Propriedades'}</span>
         )}
-      </div>
+      </button>
 
-      {/* Dropdown de seleção */}
       {open && (
-        <div className="absolute left-0 top-full mt-1 z-50 rounded-lg border shadow-xl overflow-hidden"
-             style={{ background: '#2A1F14', borderColor: '#5C3D1E', minWidth: 220, maxWidth: 300 }}>
-          <div className="p-2 border-b" style={{ borderColor: '#5C3D1E' }}>
-            <input
-              autoFocus
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              placeholder="Buscar…"
-              className="w-full text-xs bg-transparent outline-none"
-              style={{ color: '#F5EDD6' }}
-            />
-          </div>
-          <div className="overflow-y-auto" style={{ maxHeight: 200 }}>
+        <Popover anchorRef={anchor} onClose={() => setOpen(false)} width={260}>
+          <input
+            autoFocus value={search} onChange={e => setSearch(e.target.value)}
+            placeholder={`Buscar em ${prop.targetDatabaseTitle || 'estante relacionada'}…`}
+            className="w-full text-xs bg-transparent outline-none px-3 py-2 border-b border-borda text-card"
+          />
+          <div className="overflow-y-auto max-h-56 py-1">
             {available.length === 0 && (
-              <div className="px-3 py-4 text-center text-xs" style={{ color: '#5C3D1E' }}>
-                Nenhum item encontrado
-              </div>
+              <p className="px-3 py-3 text-xs text-texto-suave">
+                {prop.targetDatabaseId ? 'Nenhum item encontrado.' : 'Escolha a estante relacionada em Propriedades.'}
+              </p>
             )}
-            {available.map(item => {
-              const title   = getItemTitle(item, relatedSchema?.properties ?? [])
-              const selected = linked.some(r => r.id === item.id)
-              return (
-                <button key={item.id}
-                        onClick={() => toggleItem(item)}
-                        className="w-full px-3 py-2 text-left text-xs flex items-center gap-2 hover:bg-white/5"
-                        style={{ color: '#F5EDD6' }}>
-                  <span className="w-3 h-3 rounded-sm border flex items-center justify-center flex-shrink-0"
-                        style={{ borderColor: selected ? '#C9A84C' : '#5C3D1E', background: selected ? '#C9A84C' : 'transparent' }}>
-                    {selected && <span style={{ color: '#1C1610', fontSize: 8 }}>✓</span>}
-                  </span>
-                  {title}
-                </button>
-              )
-            })}
+            {available.map(item => (
+              <button key={item.id} type="button" onClick={() => toggleItem(item)} className="w-full px-3 py-2 text-left text-xs flex items-center gap-2 hover:bg-white/10 text-card">
+                <span className={`w-3 h-3 rounded-sm border flex items-center justify-center shrink-0 text-[8px] ${linked.some(r => r.id === item.id) ? 'bg-ouro border-ouro text-texto' : 'border-borda'}`}>
+                  {linked.some(r => r.id === item.id) && '✓'}
+                </span>
+                <span className="truncate">{titleOf(item)}</span>
+              </button>
+            ))}
           </div>
-          <div className="p-2 border-t" style={{ borderColor: '#5C3D1E' }}>
-            <button onClick={() => { setOpen(false); setSearch('') }}
-                    className="w-full text-xs text-center py-1 rounded hover:bg-white/5"
-                    style={{ color: '#6B4C3B' }}>
-              Fechar
-            </button>
-          </div>
-        </div>
+        </Popover>
       )}
-    </div>
+    </>
   )
 }
 
-// ─── RollupCell ───────────────────────────────────────────────────
+// ─── Rollup e fórmula (somente leitura) ───────────────────────────
 
-export function RollupCell({ value }) {
-  if (value == null || value === '') return <span style={{ color: '#5C3D1E', fontSize: 12 }}>—</span>
-  return <span className="text-sm font-mono" style={{ color: '#C9A84C' }}>{String(value)}</span>
-}
+const ComputedCell = ({ value }) => (value == null || value === ''
+  ? <span style={{ color: 'var(--apagado)', fontSize: 12 }}>—</span>
+  : <span className="block px-1 py-0.5 text-[13px] break-words" style={{ color: 'var(--tinta)' }}>{formatComputed(value)}</span>)
 
-// ─── FormulaCell ──────────────────────────────────────────────────
-
-export function FormulaCell({ value }) {
-  if (value == null || value === '') return <span style={{ color: '#5C3D1E', fontSize: 12 }}>—</span>
-
-  const display = typeof value === 'boolean'
-    ? (value ? '✓' : '✗')
-    : value instanceof Date
-      ? value.toLocaleDateString('pt-BR')
-      : String(value)
-
-  return (
-    <span className="text-sm font-mono" style={{ color: '#9cdcb0' }}>
-      {display}
-    </span>
-  )
-}
+export const RollupCell  = ComputedCell
+export const FormulaCell = ComputedCell
 
 // ─── UniqueIdCell ─────────────────────────────────────────────────
 
 export function UniqueIdCell({ value }) {
-  if (!value) return <span style={{ color: '#5C3D1E', fontSize: 12 }}>—</span>
+  if (!value) return <span style={{ color: 'var(--apagado)', fontSize: 12 }}>—</span>
   return (
     <span className="text-xs font-mono px-1.5 py-0.5 rounded"
-          style={{ background: 'rgba(92,61,30,0.4)', color: '#C9A84C' }}>
+          style={{ background: 'rgba(92,61,30,0.25)', color: 'var(--tinta)' }}>
       {value}
     </span>
   )
@@ -187,11 +132,11 @@ export function UniqueIdCell({ value }) {
  *
  * availableDatabases: [{ schema, folderId, schemaFileId }]
  */
-export function RelationPropConfig({ prop, availableDatabases = [], onChange }) {
+export function RelationPropConfig({ prop, schema, availableDatabases = [], onChange }) {
   return (
     <div className="flex flex-col gap-3 pt-2">
       <div className="flex flex-col gap-1">
-        <label className="text-xs" style={{ color: '#6B4C3B' }}>Database relacionado</label>
+        <label className="text-xs" style={{ color: 'var(--suave)' }}>Estante relacionada</label>
         <select
           value={prop.targetDatabaseId ?? ''}
           onChange={e => {
@@ -202,7 +147,7 @@ export function RelationPropConfig({ prop, availableDatabases = [], onChange }) 
             })
           }}
           className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-          style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
+          style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}>
           <option value="">— selecione —</option>
           {availableDatabases.map(db => (
             <option key={db.schema.id} value={db.schema.id}>
@@ -220,28 +165,29 @@ export function RelationPropConfig({ prop, availableDatabases = [], onChange }) 
           onChange={e => onChange({ bidirectional: e.target.checked })}
           className="w-4 h-4 cursor-pointer"
         />
-        <label htmlFor="bidirectional" className="text-xs cursor-pointer" style={{ color: '#F5EDD6' }}>
+        <label htmlFor="bidirectional" className="text-xs cursor-pointer" style={{ color: 'var(--tinta)' }}>
           Relação bidirecional
         </label>
       </div>
 
       {prop.bidirectional && (
         <div className="flex flex-col gap-1">
-          <label className="text-xs" style={{ color: '#6B4C3B' }}>
-            Nome da propriedade inversa (no database alvo)
+          <label className="text-xs" style={{ color: 'var(--suave)' }}>
+            Nome da propriedade inversa (na estante relacionada)
           </label>
           <input
-            value={prop.backPropertyName ?? ''}
-            onChange={e => onChange({ backPropertyName: e.target.value })}
-            placeholder={`Relacionado a ${prop.name || 'este database'}`}
+            defaultValue={prop.backPropertyName ?? ''}
+            onBlur={e => { if (e.target.value.trim() !== (prop.backPropertyName ?? '')) onChange({ backPropertyName: e.target.value.trim() }) }}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+            placeholder={`Relacionado a ${schema.title}`}
             className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-            style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
+            style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}
           />
         </div>
       )}
 
       <ConfigNote>
-        Cada item poderá ser vinculado a um ou mais itens do database selecionado.
+        Cada item poderá ser vinculado a um ou mais itens da estante selecionada.
       </ConfigNote>
     </div>
   )
@@ -262,12 +208,12 @@ export function RollupPropConfig({ prop, schema, availableDatabases = [], onChan
   return (
     <div className="flex flex-col gap-3 pt-2">
       <div className="flex flex-col gap-1">
-        <label className="text-xs" style={{ color: '#6B4C3B' }}>Propriedade de Relação</label>
+        <label className="text-xs" style={{ color: 'var(--suave)' }}>Propriedade de Relação</label>
         <select
           value={prop.relationPropId ?? ''}
           onChange={e => onChange({ relationPropId: e.target.value, targetPropertyId: null })}
           className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-          style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
+          style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}>
           <option value="">— selecione —</option>
           {relationProps.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
@@ -275,14 +221,14 @@ export function RollupPropConfig({ prop, schema, availableDatabases = [], onChan
 
       {prop.relationPropId && (
         <div className="flex flex-col gap-1">
-          <label className="text-xs" style={{ color: '#6B4C3B' }}>
-            Propriedade a agregar ({targetDb?.schema?.title ?? 'database alvo'})
+          <label className="text-xs" style={{ color: 'var(--suave)' }}>
+            Propriedade a agregar ({targetDb?.schema?.title ?? 'estante relacionada'})
           </label>
           <select
             value={prop.targetPropertyId ?? ''}
             onChange={e => onChange({ targetPropertyId: e.target.value })}
             className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-            style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
+            style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}>
             <option value="">— selecione —</option>
             {targetProperties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -290,12 +236,12 @@ export function RollupPropConfig({ prop, schema, availableDatabases = [], onChan
       )}
 
       <div className="flex flex-col gap-1">
-        <label className="text-xs" style={{ color: '#6B4C3B' }}>Função de agregação</label>
+        <label className="text-xs" style={{ color: 'var(--suave)' }}>Função de agregação</label>
         <select
           value={prop.function ?? 'count'}
           onChange={e => onChange({ function: e.target.value })}
           className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-          style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}>
+          style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}>
           {ROLLUP_FUNCTIONS.map(fn => (
             <option key={fn.value} value={fn.value}>{fn.label}</option>
           ))}
@@ -313,68 +259,66 @@ export function RollupPropConfig({ prop, schema, availableDatabases = [], onChan
 // ─── FormulaPropConfig ────────────────────────────────────────────
 
 export function FormulaPropConfig({ prop, schema, onChange }) {
-  const [preview, setPreview] = useState(null)
-  const [error, setError]     = useState(null)
+  const { items, relatedData } = useDatabaseContext()
+  const [draft, setDraft] = useState(prop.formula ?? '')
 
-  function testFormula() {
-    // Testa a fórmula com um item vazio como referência
+  // Resultado ao vivo com o primeiro item da estante
+  const result = useMemo(() => {
+    if (!draft.trim()) return null
+    const sample = items[0] ?? { id: 'exemplo', properties: {} }
     try {
-      const { evaluateFormula } = require('../../lib/formula.js')
-      const mockItem = { id: 'test', properties: {} }
-      const result   = evaluateFormula(prop.formula, mockItem, schema, [])
-      setPreview(String(result ?? 'null'))
-      setError(null)
+      return { ok: formatComputed(calculate(draft, computeDerivedValues(sample, schema, relatedData), schema)) || '(vazio)' }
     } catch (e) {
-      setError(e.message)
-      setPreview(null)
+      return { error: e.message }
     }
+  }, [draft, items, relatedData, schema])
+
+  function change(formula) {
+    setDraft(formula)
+    onChange({ formula })
   }
 
   return (
     <div className="flex flex-col gap-3 pt-2">
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between">
-          <label className="text-xs" style={{ color: '#6B4C3B' }}>Expressão</label>
-          <button onClick={testFormula}
-                  className="text-xs px-2 py-0.5 rounded border hover:bg-white/10 transition-colors"
-                  style={{ borderColor: '#5C3D1E', color: '#6B4C3B' }}>
-            Testar
-          </button>
+          <label className="text-xs" style={{ color: 'var(--suave)' }}>Expressão</label>
         </div>
         <textarea
-          value={prop.formula ?? ''}
-          onChange={e => onChange({ formula: e.target.value })}
+          value={draft}
+          onChange={e => change(e.target.value)}
+          spellCheck={false} aria-label="Fórmula"
           placeholder={'if(prop("Lido?"), "✓ Concluído", "Em andamento")'}
           rows={3}
           className="w-full text-sm font-mono bg-transparent border rounded px-3 py-2 outline-none resize-none"
-          style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
+          style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}
         />
       </div>
 
-      {preview != null && (
+      {result?.ok != null && (
         <div className="text-xs px-2 py-1.5 rounded"
              style={{ background: 'rgba(68,131,97,0.15)', border: '1px solid rgba(68,131,97,0.3)', color: '#9cdcb0' }}>
-          Resultado (item vazio): <strong>{preview}</strong>
+          Resultado no primeiro item: <strong>{result.ok}</strong>
         </div>
       )}
 
-      {error && (
+      {result?.error && (
         <div className="text-xs px-2 py-1.5 rounded"
              style={{ background: 'rgba(212,76,71,0.15)', border: '1px solid rgba(212,76,71,0.3)', color: '#f09090' }}>
-          {error}
+          {result.error}
         </div>
       )}
 
       {/* Referência de propriedades */}
       <div className="flex flex-col gap-1">
-        <span className="text-xs" style={{ color: '#6B4C3B' }}>Propriedades disponíveis:</span>
+        <span className="text-xs" style={{ color: 'var(--suave)' }}>Propriedades disponíveis:</span>
         <div className="flex flex-wrap gap-1">
           {schema.properties
-            .filter(p => ![PROPERTY_TYPES.FORMULA, PROPERTY_TYPES.ROLLUP].includes(p.type))
+            .filter(p => p.id !== prop.id)
             .map(p => (
               <button
                 key={p.id}
-                onClick={() => onChange({ formula: (prop.formula ?? '') + `prop("${p.name}")` })}
+                onClick={() => change(`${draft}prop("${p.name}")`)}
                 className="text-xs px-1.5 py-0.5 rounded font-mono hover:bg-white/10 transition-colors"
                 style={{ background: 'rgba(92,61,30,0.3)', color: '#C9A84C' }}>
                 {p.name}
@@ -398,22 +342,22 @@ export function UniqueIdPropConfig({ prop, onChange }) {
   return (
     <div className="flex flex-col gap-3 pt-2">
       <div className="flex flex-col gap-1">
-        <label className="text-xs" style={{ color: '#6B4C3B' }}>Prefixo (opcional)</label>
+        <label className="text-xs" style={{ color: 'var(--suave)' }}>Prefixo (opcional)</label>
         <input
           value={prop.prefix ?? ''}
           onChange={e => onChange({ prefix: e.target.value.toUpperCase() })}
           placeholder="ex: LIVRO, CAP, TASK"
           maxLength={10}
           className="text-sm bg-transparent border rounded px-3 py-1.5 outline-none"
-          style={{ borderColor: '#5C3D1E', color: '#F5EDD6' }}
+          style={{ borderColor: '#5C3D1E', color: 'var(--tinta)' }}
         />
         {prop.prefix && (
-          <span className="text-xs font-mono" style={{ color: '#6B4C3B' }}>
+          <span className="text-xs font-mono" style={{ color: 'var(--suave)' }}>
             Exemplo: {prop.prefix}-001, {prop.prefix}-002…
           </span>
         )}
         {!prop.prefix && (
-          <span className="text-xs font-mono" style={{ color: '#6B4C3B' }}>
+          <span className="text-xs font-mono" style={{ color: 'var(--suave)' }}>
             Sem prefixo: 001, 002, 003…
           </span>
         )}
@@ -432,7 +376,7 @@ export function UniqueIdPropConfig({ prop, onChange }) {
 function ConfigNote({ children }) {
   return (
     <div className="flex items-start gap-2 text-xs px-3 py-2 rounded"
-         style={{ background: 'rgba(92,61,30,0.15)', color: '#6B4C3B' }}>
+         style={{ background: 'rgba(92,61,30,0.15)', color: 'var(--suave)' }}>
       <HelpCircle size={12} className="flex-shrink-0 mt-0.5" />
       <span>{children}</span>
     </div>

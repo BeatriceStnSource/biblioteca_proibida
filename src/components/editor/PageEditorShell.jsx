@@ -1,32 +1,29 @@
 /**
- * PageEditorShell.jsx — Fases 5 + 6
+ * PageEditorShell.jsx — Barra do editor de página
  *
- * Shell que envolve o editor de página integrando:
- *  - Breadcrumb clicável (Fase 5)
- *  - Histórico de versões, export, favoritos, template (Fase 5)
- *  - CurrentPagePresence: avatares de quem está na mesma página (Fase 6)
- *
- * A integração com Fase 6 é feita via import direto + try/catch no render,
- * garantindo que o componente funcione mesmo sem CollaborationProvider.
+ * Breadcrumb, estado do salvamento, histórico de versões, exportação,
+ * favoritos, "salvar como modelo" e exclusão.
  */
 
-import { useState, useCallback, useRef, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   History, Download, FileText, FileCode2,
-  BookMarked, PanelRight, MoreHorizontal,
+  BookMarked, PanelRight, MoreHorizontal, FilePlus2, Trash2,
 } from 'lucide-react'
 import Breadcrumb             from '../breadcrumb/Breadcrumb.jsx'
-import VersionHistoryPanel, { useVersionAutoSave } from '../history/VersionHistory.jsx'
+import VersionHistoryPanel    from '../history/VersionHistory.jsx'
 import { exportPageAsMarkdown, exportPageAsHTML }  from '../../lib/importExport.js'
-import { useSaveAsTemplate }  from '../templates/PageTemplates.jsx'
+import { saveAsTemplate }     from '../templates/PageTemplates.jsx'
 import { useNavigation }      from '../../contexts/NavigationContext.jsx'
+import { useShell }           from '../../contexts/ShellContext.js'
+import { useToast }           from '../ui/Toast.jsx'
 import { CurrentPagePresence } from '../presence/PresenceBar.jsx'
 
 const T = {
   fundo:      '#1C1610',
   superficie: '#2A1F14',
   card:       '#F5EDD6',
-  textoSuave: '#6B4C3B',
+  textoSuave: '#B8A088',
   ouro:       '#C9A84C',
   borda:      '#5C3D1E',
 }
@@ -71,71 +68,55 @@ function ExportMenu({ page, blocks, onClose }) {
   )
 }
 
-// ─── SafePresence — wrapper que não quebra sem CollaborationProvider ──
+const STATUS_TEXT = {
+  idle: '', dirty: 'Editando…', saving: 'Salvando…',
+  error: 'Não salvo no Drive — tentando de novo ao editar ou com Ctrl+S',
+}
 
-function SafePresence({ pageId }) {
-  try {
-    return <CurrentPagePresence pageId={pageId} />
-  } catch {
-    return null
-  }
+function MenuItem({ icon: Icon, onClick, danger, children }) {
+  return (
+    <button
+      onClick={onClick}
+      className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 transition-colors"
+      style={{ color: danger ? '#f09090' : T.card }}
+    >
+      <Icon size={14} style={{ color: danger ? '#f09090' : T.textoSuave }} />
+      <span className="text-sm font-serif">{children}</span>
+    </button>
+  )
 }
 
 // ─── PageEditorShell ──────────────────────────────────────────────
 
 export default function PageEditorShell({
-  page,
-  blocks,
-  libraryTitle,
-  onSave,
-  children,
+  pageId, page, libraryTitle, status, lastSaved, onSave, onRestore, onDelete, children,
 }) {
   const { isFavorite, toggleFavorite } = useNavigation()
-  const { onSaved }        = useVersionAutoSave(page?.id)
-  const { saveAsTemplate } = useSaveAsTemplate()
+  const { newPage } = useShell()
+  const toast  = useToast()
+  const blocks = page.blocks
 
-  const [showHistory, setShowHistory] = useState(false)
-  const [showExport,  setShowExport]  = useState(false)
-  const [showMore,    setShowMore]    = useState(false)
-  const [saveStatus,  setSaveStatus]  = useState('saved')
+  const [panel, setPanel] = useState(null)   // 'history' | 'export' | 'more' | null
+  const toggle = name => setPanel(p => (p === name ? null : name))
+  const close  = () => setPanel(null)
+  const showHistory = panel === 'history'
+  const showExport  = panel === 'export'
+  const showMore    = panel === 'more'
 
-  const blocksRef    = useRef(blocks)
-  blocksRef.current  = blocks
-
-  // ─── Ctrl+S ───────────────────────────────────────────────────
-
-  const handleSave = useCallback(async () => {
-    if (!onSave || !page?.id) return
-    setSaveStatus('saving')
-    try {
-      await onSave(blocksRef.current)
-      onSaved(blocksRef.current)
-      setSaveStatus('saved')
-    } catch {
-      setSaveStatus('error')
-    }
-  }, [onSave, page?.id, onSaved])
-
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
   useEffect(() => {
-    function handler(e) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-        e.preventDefault()
-        handleSave()
-      }
+    function onKey(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveRef.current() }
     }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [handleSave])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
-  // ─── Restaurar versão ─────────────────────────────────────────
-
-  function handleRestoreVersion(restoredBlocks) {
-    window.dispatchEvent(new CustomEvent('biblioteca:restore-version', {
-      detail: { pageId: page?.id, blocks: restoredBlocks },
-    }))
-  }
-
-  const fav = page?.id ? isFavorite(page.id) : false
+  const statusText = status === 'saved' && lastSaved
+    ? `Salvo às ${lastSaved.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+    : STATUS_TEXT[status]
+  const fav = isFavorite(pageId)
 
   // ─── Render ───────────────────────────────────────────────────
 
@@ -150,26 +131,19 @@ export default function PageEditorShell({
           <Breadcrumb libraryTitle={libraryTitle} />
         </div>
 
-        {/* Presença na página (Fase 6 — graceful degradation) */}
-        {page?.id && <SafePresence pageId={page.id} />}
+        <CurrentPagePresence pageId={pageId} />
 
         {/* Ações */}
         <div className="flex items-center gap-1 px-3 shrink-0">
           <span
-            className="text-xs font-serif mr-1"
-            style={{
-              color: saveStatus === 'error'  ? '#ef4444'
-                   : saveStatus === 'saving' ? T.ouro
-                   : `${T.textoSuave}88`,
-            }}
+            className="text-xs font-sans mr-1" data-testid="save-status" aria-live="polite"
+            style={{ color: status === 'error' ? '#f09090' : T.textoSuave }}
           >
-            {saveStatus === 'saving' ? 'Salvando…'
-           : saveStatus === 'error'  ? 'Erro ao salvar'
-           : ''}
+            {statusText}
           </span>
 
           <button
-            onClick={() => { setShowHistory(h => !h); setShowExport(false) }}
+            onClick={() => toggle('history')}
             title="Histórico de versões"
             className="p-1.5 rounded hover:bg-white/10 transition-colors"
             style={{ color: showHistory ? T.ouro : T.textoSuave }}
@@ -179,7 +153,7 @@ export default function PageEditorShell({
 
           <div className="relative">
             <button
-              onClick={() => { setShowExport(e => !e); setShowHistory(false) }}
+              onClick={() => toggle('export')}
               title="Exportar"
               className="p-1.5 rounded hover:bg-white/10 transition-colors"
               style={{ color: showExport ? T.ouro : T.textoSuave }}
@@ -188,15 +162,16 @@ export default function PageEditorShell({
             </button>
             {showExport && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowExport(false)} />
-                <ExportMenu page={page} blocks={blocks} onClose={() => setShowExport(false)} />
+                <div className="fixed inset-0 z-40" onClick={close} />
+                <ExportMenu page={page} blocks={blocks} onClose={close} />
               </>
             )}
           </div>
 
           <div className="relative">
             <button
-              onClick={() => setShowMore(m => !m)}
+              onClick={() => toggle('more')}
+              title="Mais ações"
               className="p-1.5 rounded hover:bg-white/10 transition-colors"
               style={{ color: showMore ? T.ouro : T.textoSuave }}
             >
@@ -204,29 +179,21 @@ export default function PageEditorShell({
             </button>
             {showMore && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowMore(false)} />
+                <div className="fixed inset-0 z-40" onClick={close} />
                 <div
                   className="absolute right-0 top-full mt-1 w-52 rounded-lg shadow-xl z-50 overflow-hidden"
                   style={{ background: T.superficie, border: `1px solid ${T.borda}` }}
                 >
-                  <button
-                    onClick={() => { toggleFavorite(page?.id); setShowMore(false) }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 transition-colors"
-                    style={{ color: T.card }}
-                  >
-                    <BookMarked size={14} style={{ color: T.textoSuave }} />
-                    <span className="text-sm font-serif">
-                      {fav ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => { saveAsTemplate(page?.title, page?.icon, blocks); setShowMore(false) }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 transition-colors"
-                    style={{ color: T.card }}
-                  >
-                    <PanelRight size={14} style={{ color: T.textoSuave }} />
-                    <span className="text-sm font-serif">Salvar como modelo</span>
-                  </button>
+                  <MenuItem icon={BookMarked} onClick={() => { toggleFavorite(pageId); close() }}>
+                    {fav ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+                  </MenuItem>
+                  <MenuItem icon={FilePlus2} onClick={() => { close(); newPage(pageId) }}>Nova subpágina</MenuItem>
+                  <MenuItem icon={PanelRight} onClick={() => {
+                    close()
+                    if (saveAsTemplate(page.title, page.icon, blocks)) toast.success('Modelo salvo. Ele aparece ao criar uma página.')
+                    else toast.error('Não foi possível salvar o modelo neste navegador.')
+                  }}>Salvar como modelo</MenuItem>
+                  <MenuItem icon={Trash2} danger onClick={() => { close(); onDelete() }}>Excluir página</MenuItem>
                 </div>
               </>
             )}
@@ -236,20 +203,20 @@ export default function PageEditorShell({
 
       {/* Área principal: editor + painel lateral */}
       <div className="flex flex-1 overflow-hidden">
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 overflow-y-auto min-w-0">
           {children}
         </div>
 
         {showHistory && (
           <div
-            className="shrink-0 border-l overflow-hidden"
+            className="shrink-0 border-l overflow-hidden max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-20"
             style={{ width: 300, borderColor: T.borda }}
           >
             <VersionHistoryPanel
-              pageId={page?.id}
+              pageId={pageId}
               currentBlocks={blocks}
-              onRestore={handleRestoreVersion}
-              onClose={() => setShowHistory(false)}
+              onRestore={onRestore}
+              onClose={close}
             />
           </div>
         )}

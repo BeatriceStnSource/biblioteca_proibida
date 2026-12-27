@@ -1,205 +1,163 @@
 /**
- * Block.jsx
- *
- * Componente central: recebe um bloco e renderiza o componente correto.
- * Também gerencia o handle de drag (dnd-kit), menu de contexto e
- * ações de teclado globais (Enter, Backspace, Tab).
+ * Block.jsx — Um bloco: alça de arrastar/menu, teclado e componente do tipo
  */
 
-import React, { useCallback, useRef } from 'react'
+import React from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { BLOCK_TYPES } from '../../lib/constants.js'
+import { BLOCK_TYPES as B } from '../../lib/constants.js'
+import {
+  createBlock, updateBlock, isRichBlock, isListBlock, segmentsText, removeRange,
+} from '../../lib/blocks.js'
+import { caretRect, getSelectionOffsets } from '../../lib/richText.js'
+import { useEditor } from './EditorContext.js'
 
-import { TextBlock }                            from './blocks/TextBlock.jsx'
+import { TextBlock }                             from './blocks/TextBlock.jsx'
 import { BulletBlock, NumberedBlock, TodoBlock } from './blocks/ListBlocks.jsx'
 import {
-  CalloutBlock, CodeBlock, DividerBlock,
-  ImageBlock, VideoBlock, AudioBlock, FileBlock,
-  BookmarkBlock, EmbedBlock,
+  CalloutBlock, CodeBlock, DividerBlock, ImageBlock, VideoBlock, AudioBlock,
+  FileBlock, BookmarkBlock, EmbedBlock,
 } from './blocks/MediaBlocks.jsx'
-import { ToggleBlock, EquationBlock } from './blocks/AdvancedBlocks.jsx'
+import { ToggleBlock, EquationBlock, ColumnListBlock } from './blocks/AdvancedBlocks.jsx'
 
-const TEXT_BLOCK_TYPES = new Set([
-  BLOCK_TYPES.TEXT, BLOCK_TYPES.H1, BLOCK_TYPES.H2, BLOCK_TYPES.H3,
-  BLOCK_TYPES.QUOTE, BLOCK_TYPES.CALLOUT, BLOCK_TYPES.BULLET,
-  BLOCK_TYPES.NUMBERED, BLOCK_TYPES.TODO,
-])
+const COMPONENTS = {
+  [B.TEXT]: TextBlock, [B.H1]: TextBlock, [B.H2]: TextBlock, [B.H3]: TextBlock, [B.QUOTE]: TextBlock,
+  [B.BULLET]: BulletBlock, [B.NUMBERED]: NumberedBlock, [B.TODO]: TodoBlock,
+  [B.CALLOUT]: CalloutBlock, [B.CODE]: CodeBlock, [B.DIVIDER]: DividerBlock,
+  [B.IMAGE]: ImageBlock, [B.VIDEO]: VideoBlock, [B.AUDIO]: AudioBlock, [B.FILE]: FileBlock,
+  [B.BOOKMARK]: BookmarkBlock, [B.EMBED]: EmbedBlock,
+  [B.TOGGLE]: ToggleBlock, [B.EQUATION]: EquationBlock, [B.COLUMN_LIST]: ColumnListBlock,
+}
 
-export function Block({
-  block,
-  index,
-  numberedIndex,
-  isFirst,
-  isLast,
-  autoFocus,
-  onUpdate,
-  onInsertAfter,
-  onDelete,
-  onIndent,
-  onDedent,
-  onMoveUp,
-  onMoveDown,
-  children, // para toggle
-}) {
-  const containerRef = useRef(null)
+// Atalhos de Markdown no começo de um parágrafo
+const SHORTCUTS = [
+  [/^#\s/, B.H1], [/^##\s/, B.H2], [/^###\s/, B.H3],
+  [/^[-*+]\s/, B.BULLET], [/^1[.)]\s/, B.NUMBERED],
+  [/^\[\s?\]\s/, B.TODO], [/^\[x\]\s/i, B.TODO, { checked: true }],
+  [/^>\s/, B.QUOTE], [/^```/, B.CODE], [/^---$/, B.DIVIDER],
+]
 
-  // ── dnd-kit ────────────────────────────────────────────────────
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: block.id })
+const MAX_LEVEL = 6
 
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.4 : 1,
+export function Block({ block, number, ops }) {
+  const editor = useEditor()
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: block.id })
+
+  const patch = (p, coalesce) => editor.apply(bs => updateBlock(bs, block.id, p), coalesce)
+  const level = block.props?.level ?? 0
+  const setLevel = l => patch({ props: { ...block.props, level: Math.max(0, Math.min(l, MAX_LEVEL)) } })
+
+  function handleText(segments) {
+    const text = segmentsText(segments)
+    const find = t => SHORTCUTS.find(([re]) => re.test(t))
+    // Só converte quando o prefixo acabou de ser digitado, não ao editar texto antigo
+    const shortcut = block.type === B.TEXT && find(text)
+    if (shortcut && !find(segmentsText(block.segments))) {
+      const [re, type, props = {}] = shortcut
+      const rest = removeRange(segments, 0, text.match(re)[0].length)
+      if (type === B.DIVIDER) { ops.replaceWith(block.id, [createBlock(B.DIVIDER), createBlock()]); return }
+      patch({ type, segments: rest, props })
+      editor.focusBlock(block.id, 'start')
+      return
+    }
+    patch({ segments }, `text:${block.id}`)
   }
 
-  // ── Handler de teclado ─────────────────────────────────────────
-  const handleKeyDown = useCallback((e) => {
-    const isEmpty = !block.segments?.length || block.segments.every(s => !s.text)
+  function handleKeyDown(e) {
+    const el  = e.currentTarget
+    const sel = getSelectionOffsets(el)
+    if (!sel) return
+    const length = segmentsText(block.segments).length
+    const caret  = sel.start === sel.end
 
-    if (e.key === 'Enter' && !e.shiftKey) {
-      if (block.type === BLOCK_TYPES.CODE) return // Code usa Enter normalmente
+    if (e.key === 'Enter') {
       e.preventDefault()
-      onInsertAfter(block.id, block.type)
-    }
-
-    if (e.key === 'Backspace' && isEmpty) {
-      e.preventDefault()
-      onDelete(block.id)
-    }
-
-    if (e.key === 'Tab') {
-      e.preventDefault()
-      if (e.shiftKey) {
-        onDedent?.(block.id)
-      } else {
-        onIndent?.(block.id)
+      if (e.shiftKey) { document.execCommand('insertLineBreak'); return }
+      if (length === 0 && isListBlock(block.type)) {
+        // Enter em item vazio sai da lista
+        if (level > 0) setLevel(level - 1)
+        else {
+          patch({ type: B.TEXT, props: {} })
+          editor.focusBlock(block.id, 'start')   // o campo é outro componente
+        }
+        return
       }
+      ops.split(block, sel)
     }
-  }, [block, onInsertAfter, onDelete, onIndent, onDedent])
-
-  // ── Patch parcial de bloco ─────────────────────────────────────
-  const handleChange = useCallback((patch) => {
-    onUpdate(block.id, patch)
-  }, [block.id, onUpdate])
-
-  // ── Renderiza o componente certo ───────────────────────────────
-  function renderInner() {
-    switch (block.type) {
-      case BLOCK_TYPES.TEXT:
-      case BLOCK_TYPES.H1:
-      case BLOCK_TYPES.H2:
-      case BLOCK_TYPES.H3:
-      case BLOCK_TYPES.QUOTE:
-        return <TextBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.BULLET:
-        return <BulletBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.NUMBERED:
-        return <NumberedBlock block={block} index={numberedIndex} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.TODO:
-        return <TodoBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.CALLOUT:
-        return <CalloutBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.CODE:
-        return <CodeBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus} />
-
-      case BLOCK_TYPES.DIVIDER:
-        return <DividerBlock />
-
-      case BLOCK_TYPES.IMAGE:
-        return <ImageBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.VIDEO:
-        return <VideoBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.AUDIO:
-        return <AudioBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.FILE:
-        return <FileBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.BOOKMARK:
-        return <BookmarkBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.EMBED:
-        return <EmbedBlock block={block} onChange={handleChange} />
-
-      case BLOCK_TYPES.TOGGLE:
-        return (
-          <ToggleBlock block={block} onChange={handleChange} onKeyDown={handleKeyDown} autoFocus={autoFocus}>
-            {children}
-          </ToggleBlock>
-        )
-
-      case BLOCK_TYPES.EQUATION:
-        return <EquationBlock block={block} onChange={handleChange} autoFocus={autoFocus} />
-
-      default:
-        return (
-          <div className="text-sm font-sans text-texto-suave italic">
-            Bloco desconhecido: {block.type}
-          </div>
-        )
+    else if (e.key === 'Backspace' && caret && sel.start === 0) {
+      e.preventDefault()
+      if (level > 0) setLevel(level - 1)
+      else if (block.type !== B.TEXT) {
+        if (block.type === B.TOGGLE && block.children?.length) ops.unwrap(block)
+        else patch({ type: B.TEXT, props: {} })
+        editor.focusBlock(block.id, 'start')
+      }
+      else ops.mergeWithPrevious(block)
+    }
+    else if (e.key === 'Delete' && caret && sel.start === length) {
+      if (ops.mergeNext(block)) e.preventDefault()
+    }
+    else if (e.key === 'Tab') {
+      e.preventDefault()
+      setLevel(level + (e.shiftKey ? -1 : 1))
+    }
+    else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && caret && !e.shiftKey) {
+      const rect = caretRect(el)
+      const box  = el.getBoundingClientRect()
+      const line = parseFloat(getComputedStyle(el).lineHeight) || 24
+      const atEdge = length === 0 || (e.key === 'ArrowUp' ? rect.top - box.top < line * 0.7 : box.bottom - rect.bottom < line * 0.7)
+      if (atEdge && editor.moveFocus(el, e.key === 'ArrowUp' ? -1 : 1, length ? rect.left : box.left)) e.preventDefault()
     }
   }
+
+  const Component = COMPONENTS[block.type]
+  const comments  = editor.commentCount(block.id)
+  const rich      = isRichBlock(block.type)
 
   return (
     <div
-      ref={(node) => { setNodeRef(node); containerRef.current = node }}
-      style={style}
-      className="group relative py-0.5"
+      ref={setNodeRef}
+      data-block-id={block.id}
+      style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? 0.4 : 1 }}
+      className="group/block relative py-0.5"
     >
-      {/* Handle de drag — aparece no hover da margem esquerda */}
-      <div
-        {...attributes}
-        {...listeners}
-        className="
-          absolute -left-7 top-1/2 -translate-y-1/2
-          w-5 h-5 flex items-center justify-center
-          opacity-0 group-hover:opacity-100
-          cursor-grab active:cursor-grabbing
-          text-texto-suave/40 hover:text-texto-suave
-          transition-opacity duration-150
-          select-none rounded
-          hover:bg-white/5
-        "
-        title="Arrastar para reordenar"
-      >
-        ⠿
+      <div className="absolute right-full top-1 pr-1 flex items-center opacity-0 group-hover/block:opacity-100 focus-within:opacity-100 transition-opacity text-texto-suave">
+        <button
+          type="button" title="Adicionar bloco abaixo" aria-label="Adicionar bloco abaixo"
+          onClick={() => ops.insertAfter(block.id, createBlock())}
+          className="w-5 h-6 rounded hover:bg-black/10 leading-none"
+        >+</button>
+        <button
+          type="button" {...attributes} {...listeners}
+          title="Arraste para mover, clique para opções" aria-label="Opções do bloco"
+          onClick={e => editor.openBlockMenu(block, e.currentTarget.getBoundingClientRect())}
+          className="w-5 h-6 rounded hover:bg-black/10 leading-none cursor-grab active:cursor-grabbing touch-none"
+        >⠿</button>
       </div>
 
-      {/* Botão + — inserir bloco abaixo */}
-      <button
-        onClick={() => onInsertAfter(block.id, BLOCK_TYPES.TEXT)}
-        className="
-          absolute -left-7 bottom-0
-          w-5 h-5 flex items-center justify-center
-          opacity-0 group-hover:opacity-100
-          text-texto-suave/40 hover:text-ouro
-          transition-opacity duration-150
-          rounded text-sm leading-none
-        "
-        title="Adicionar bloco"
-      >
-        +
-      </button>
+      {comments > 0 && (
+        <button
+          type="button" title="Ver comentários" onClick={() => editor.openComments()}
+          className="absolute left-full top-1 ml-1 text-xs font-sans text-texto-suave hover:text-destaque whitespace-nowrap"
+        >💬 {comments}</button>
+      )}
 
-      {/* Conteúdo do bloco */}
-      <div className="min-w-0">
-        {renderInner()}
-      </div>
+      {Component
+        ? (
+          <Component
+            block={block}
+            number={number}
+            onChange={patch}
+            {...(rich ? {
+              richProps: {
+                segments: block.segments, onChange: handleText, onKeyDown: handleKeyDown,
+                onPasteLines: (text, sel) => ops.pasteLines(block, text, sel),
+                onPasteFiles: files => editor.insertFiles(block.id, files),
+              },
+            } : {})}
+          />
+        )
+        : <p className="text-sm font-sans text-texto-suave italic">Bloco de tipo desconhecido: {block.type}</p>}
     </div>
   )
 }

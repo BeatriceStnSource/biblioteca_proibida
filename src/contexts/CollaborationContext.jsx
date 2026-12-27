@@ -35,602 +35,237 @@
  */
 
 import {
-  createContext, useContext, useState, useEffect,
-  useCallback, useRef,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react'
+import {
+  readFile, createFile, updateFile, findFile,
+  listPermissions, createPermission, patchPermission, deletePermission,
+} from '../lib/drive.js'
+import {
+  DRIVE_FILE_NAMES, PRESENCE_POLL_MS, COMMENTS_POLL_MS, PRESENCE_TTL_MS, MAX_COMMENTS_FILE,
+} from '../lib/constants.js'
 
-export const CollaborationContext = createContext(null)
-
-// Valor vazio retornado quando não há CollaborationProvider acima.
-// Permite que componentes como CurrentPagePresence usem o hook sem
-// precisar de um try/catch ou de verificar se o Provider está presente.
-const EMPTY_COLLABORATION = {
-  permissions: [], isPublic: false, sharingOpen: false, sharingError: null,
-  setSharingOpen: () => {}, shareWithEmail: async () => {}, setPublicLink: async () => {},
-  updatePermission: async () => {}, removePermission: async () => {}, getPublicLink: () => '',
-  loadPermissions: async () => {},
-  loadingComments: false, savingComment: false,
-  addComment: async () => {}, replyToComment: async () => {}, resolveComment: async () => {},
-  deleteComment: async () => {}, getComments: () => [], getBlockCommentCount: () => 0,
-  onlineUsers: [],
-  activePageId: null, setActivePageId: () => {},
-}
+const CollaborationContext = createContext(null)
 
 export function useCollaboration() {
   const ctx = useContext(CollaborationContext)
-  // Retorna objeto vazio em vez de lançar — graceful degradation
-  // quando CollaborationProvider não está presente na árvore.
-  return ctx ?? EMPTY_COLLABORATION
+  if (!ctx) throw new Error('useCollaboration deve ser usado dentro de CollaborationProvider')
+  return ctx
 }
 
-// ─── Constantes ───────────────────────────────────────────────────
+// Polling não espera reconexão: se a sessão expirou, tenta no próximo ciclo
+const BG = { background: true }
 
-const PRESENCE_POLL_MS  = 15_000   // atualiza presença a cada 15s
-const COMMENTS_POLL_MS  = 30_000   // busca novos comentários a cada 30s
-const PRESENCE_TTL_MS   = 45_000   // usuário some após 45s sem heartbeat
-const MAX_COMMENTS_FILE = 500      // limite de comentários por página (rotaciona)
+const isAlive = u => Date.now() - new Date(u.lastSeen).getTime() < PRESENCE_TTL_MS
 
-// ─── Helpers de Drive ──────────────────────────────────────────────
-
-async function driveRequest(url, options, accessToken) {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
+/** Guarda o ID de um arquivo auxiliar; só cria o arquivo ao escrever. */
+function useSideFiles() {
+  const ids = useRef({})
+  return useMemo(() => ({
+    async find(name, folderId) {
+      if (!ids.current[name]) ids.current[name] = (await findFile(folderId, name, BG))?.id
+      return ids.current[name] ?? null
     },
-  })
-  if (!res.ok) {
-    const err = new Error(`Drive API error ${res.status}`)
-    err.status = res.status
-    throw err
-  }
-  return res.json()
-}
-
-async function driveUpload(fileId, content, accessToken) {
-  const res = await fetch(
-    `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
-    {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(content),
-    }
-  )
-  if (!res.ok) {
-    const err = new Error(`Drive upload error ${res.status}`)
-    err.status = res.status
-    throw err
-  }
-  return res.json()
-}
-
-async function driveCreate(name, parentId, content, accessToken) {
-  // 1. Criar arquivo vazio com metadados
-  const meta = await driveRequest(
-    'https://www.googleapis.com/drive/v3/files',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        name,
-        parents: [parentId],
-        mimeType: 'application/json',
-      }),
+    async write(name, folderId, data, cfg) {
+      const id = await this.find(name, folderId)
+      if (id) await updateFile(id, data, cfg)
+      else ids.current[name] = (await createFile(folderId, name, data, cfg)).id
     },
-    accessToken
-  )
-  // 2. Fazer upload do conteúdo
-  await driveUpload(meta.id, content, accessToken)
-  return meta.id
-}
-
-async function driveReadJson(fileId, accessToken) {
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  )
-  if (res.status === 404) return null
-  if (!res.ok) {
-    const err = new Error(`Drive read error ${res.status}`)
-    err.status = res.status
-    throw err
-  }
-  return res.json()
-}
-
-async function driveFindFile(name, parentId, accessToken) {
-  const q = `name='${name}' and '${parentId}' in parents and trashed=false`
-  const data = await driveRequest(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`,
-    {},
-    accessToken
-  )
-  return data.files?.[0] ?? null
+  }), [])
 }
 
 // ─── Provider ──────────────────────────────────────────────────────
 
 export function CollaborationProvider({
-  libraryId,        // ID da pasta da biblioteca no Drive
-  pagesParentId,    // ID da pasta pages/ no Drive
-  accessToken,
-  currentUser,      // { id, name, email, avatarUrl }
-  onTokenExpired,   // () => void — chamado em 401
+  libraryId,      // ID da pasta da biblioteca no Drive
+  pagesFolderId,  // ID da pasta pages/ no Drive
+  currentUser,    // { id, name, email, avatarUrl } | null
+  activePageId,   // página aberta | null
   children,
 }) {
-  // ── Compartilhamento ──────────────────────────────────────────
-  const [permissions, setPermissions] = useState([])  // [{ id, email, role, displayName }]
-  const [sharingOpen, setSharingOpen] = useState(false)
+  const files = useSideFiles()
 
-  // ── Comentários ───────────────────────────────────────────────
-  // { [pageId]: Comment[] }
-  const [commentsByPage, setCommentsByPage] = useState({})
-  const [activePageId, setActivePageId]     = useState(null)
-  const commentFileIds = useRef({})   // { [pageId]: driveFileId }
+  // ═══════════════════════════════════════════════════════════════
+  // COMPARTILHAMENTO (Drive Permissions API)
+  // ═══════════════════════════════════════════════════════════════
 
-  // ── Presença ──────────────────────────────────────────────────
-  const [onlineUsers, setOnlineUsers] = useState([])  // [{ userId, name, avatarUrl, pageId, lastSeen }]
-  const presenceFileId = useRef(null)
+  const [permissions, setPermissions]   = useState([])
+  const [shared, setShared]             = useState(false)
+  const [sharingError, setSharingError] = useState(null)
 
-  // ── Indicadores de UI ─────────────────────────────────────────
+  const loadPermissions = useCallback(async () => {
+    try {
+      const list = await listPermissions(libraryId, BG)
+      setPermissions(list)
+      setShared(list.length > 1)
+    } catch (err) {
+      // Só quem é convidado não pode ler as permissões: há mais gente aqui
+      if (err.status === 403) setShared(true)
+      else console.error('[Colaboração] Erro ao carregar permissões:', err)
+    }
+  }, [libraryId])
+
+  useEffect(() => { loadPermissions() }, [loadPermissions])
+
+  const changeSharing = useCallback(async (action, fallbackMessage) => {
+    setSharingError(null)
+    try {
+      await action()
+      await loadPermissions()
+    } catch (err) {
+      console.error('[Colaboração]', err)
+      setSharingError(err.status === 403 ? 'Você não tem permissão para alterar o compartilhamento desta biblioteca.' : fallbackMessage)
+      throw err
+    }
+  }, [loadPermissions])
+
+  /** role: 'reader' | 'commenter' | 'writer' */
+  const shareWithEmail = (email, role = 'reader') => changeSharing(
+    () => createPermission(libraryId, { role, type: 'user', emailAddress: email }),
+    'Não foi possível compartilhar. Confira o e-mail e tente novamente.')
+
+  const setPublicLink = (enabled) => changeSharing(async () => {
+    if (enabled) return createPermission(libraryId, { role: 'reader', type: 'anyone' })
+    const anyone = permissions.find(p => p.type === 'anyone')
+    if (anyone) await deletePermission(libraryId, anyone.id)
+  }, 'Não foi possível alterar o link público.')
+
+  const updatePermission = (id, role) => changeSharing(
+    () => patchPermission(libraryId, id, role), 'Não foi possível alterar a permissão.')
+
+  const removePermission = (id) => changeSharing(
+    () => deletePermission(libraryId, id), 'Não foi possível remover o acesso.')
+
+  const getPublicLink = () => `https://drive.google.com/drive/folders/${libraryId}?usp=sharing`
+
+  // ═══════════════════════════════════════════════════════════════
+  // COMENTÁRIOS (arquivo [página]_comments.json + polling)
+  // ═══════════════════════════════════════════════════════════════
+
+  const [commentsByPage, setCommentsByPage]   = useState({})
   const [loadingComments, setLoadingComments] = useState(false)
-  const [savingComment,   setSavingComment]   = useState(false)
-  const [sharingError,    setSharingError]    = useState(null)
+  const [savingComment, setSavingComment]     = useState(false)
+  const writing = useRef(false)
 
-  // ─── Interceptor de 401 ──────────────────────────────────────
+  const fetchComments = useCallback(async (pageId) => {
+    if (!pagesFolderId) return []
+    const id = await files.find(`${pageId}_comments.json`, pagesFolderId)
+    return id ? (await readFile(id, BG))?.comments ?? [] : []
+  }, [files, pagesFolderId])
 
-  async function safeRequest(fn) {
-    try {
-      return await fn()
-    } catch (err) {
-      if (err.status === 401) {
-        onTokenExpired?.()
-        throw err
-      }
-      throw err
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // COMPARTILHAMENTO
-  // ═══════════════════════════════════════════════════════════════
-
-  /**
-   * Carrega as permissões atuais do arquivo/pasta da biblioteca.
-   * Usa a Drive Permissions API — não requer backend próprio.
-   */
-  async function loadPermissions() {
-    if (!libraryId || !accessToken) return
-    try {
-      const data = await safeRequest(() =>
-        driveRequest(
-          `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions` +
-          `?fields=permissions(id,emailAddress,role,displayName,type)`,
-          {},
-          accessToken
-        )
-      )
-      setPermissions(data.permissions ?? [])
-    } catch (err) {
-      console.error('[Colaboração] Erro ao carregar permissões:', err)
-    }
-  }
-
-  /**
-   * Compartilha a biblioteca com um e-mail.
-   * role: 'reader' | 'commenter' | 'writer'
-   */
-  async function shareWithEmail(email, role = 'reader') {
-    setSharingError(null)
-    try {
-      await safeRequest(() =>
-        driveRequest(
-          `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              role,
-              type: 'user',
-              emailAddress: email,
-            }),
-          },
-          accessToken
-        )
-      )
-      await loadPermissions()
-    } catch (err) {
-      console.error('[Colaboração] Erro ao compartilhar:', err)
-      setSharingError(
-        err.status === 403
-          ? 'Sem permissão para compartilhar esta biblioteca.'
-          : 'Não foi possível compartilhar. Tente novamente.'
-      )
-      throw err
-    }
-  }
-
-  /**
-   * Cria (ou revoga) um link público de somente leitura.
-   */
-  async function setPublicLink(enabled) {
-    setSharingError(null)
-    try {
-      if (enabled) {
-        await safeRequest(() =>
-          driveRequest(
-            `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions`,
-            {
-              method: 'POST',
-              body: JSON.stringify({ role: 'reader', type: 'anyone' }),
-            },
-            accessToken
-          )
-        )
-      } else {
-        // Remover permissão "anyone"
-        const anyonePerm = permissions.find(p => p.type === 'anyone' || p.id === 'anyoneWithLink')
-        if (anyonePerm) {
-          await safeRequest(() =>
-            driveRequest(
-              `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions/${anyonePerm.id}`,
-              { method: 'DELETE' },
-              accessToken
-            )
-          )
-        }
-      }
-      await loadPermissions()
-    } catch (err) {
-      console.error('[Colaboração] Erro ao configurar link público:', err)
-      setSharingError('Não foi possível alterar o compartilhamento.')
-      throw err
-    }
-  }
-
-  /**
-   * Altera o papel de um colaborador.
-   */
-  async function updatePermission(permissionId, newRole) {
-    try {
-      await safeRequest(() =>
-        driveRequest(
-          `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions/${permissionId}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ role: newRole }),
-          },
-          accessToken
-        )
-      )
-      await loadPermissions()
-    } catch (err) {
-      console.error('[Colaboração] Erro ao atualizar permissão:', err)
-      throw err
-    }
-  }
-
-  /**
-   * Remove um colaborador.
-   */
-  async function removePermission(permissionId) {
-    try {
-      await safeRequest(() =>
-        driveRequest(
-          `https://www.googleapis.com/drive/v3/files/${libraryId}/permissions/${permissionId}`,
-          { method: 'DELETE' },
-          accessToken
-        )
-      )
-      setPermissions(prev => prev.filter(p => p.id !== permissionId))
-    } catch (err) {
-      console.error('[Colaboração] Erro ao remover permissão:', err)
-      throw err
-    }
-  }
-
-  /** Link público da biblioteca (Drive viewer) */
-  function getPublicLink() {
-    return `https://drive.google.com/drive/folders/${libraryId}?usp=sharing`
-  }
-
-  const isPublic = permissions.some(p => p.type === 'anyone')
-
-  // ═══════════════════════════════════════════════════════════════
-  // COMENTÁRIOS
-  // ═══════════════════════════════════════════════════════════════
-
-  /**
-   * Obtém o fileId do arquivo de comentários de uma página.
-   * Cria o arquivo se não existir.
-   */
-  async function getOrCreateCommentsFile(pageId) {
-    if (commentFileIds.current[pageId]) return commentFileIds.current[pageId]
-
-    const name = `${pageId}_comments.json`
-    let file = await safeRequest(() => driveFindFile(name, pagesParentId, accessToken))
-
-    if (!file) {
-      const fileId = await safeRequest(() =>
-        driveCreate(name, pagesParentId, { comments: [] }, accessToken)
-      )
-      commentFileIds.current[pageId] = fileId
-      return fileId
-    }
-
-    commentFileIds.current[pageId] = file.id
-    return file.id
-  }
-
-  /**
-   * Carrega comentários de uma página do Drive.
-   */
-  async function loadComments(pageId) {
-    if (!pageId || !accessToken) return
+  const loadComments = useCallback(async (pageId) => {
     setLoadingComments(true)
     try {
-      const fileId = await getOrCreateCommentsFile(pageId)
-      const data   = await safeRequest(() => driveReadJson(fileId, accessToken))
-      const list   = data?.comments ?? []
-      setCommentsByPage(prev => ({ ...prev, [pageId]: list }))
+      const list = await fetchComments(pageId)
+      if (!writing.current) setCommentsByPage(prev => ({ ...prev, [pageId]: list }))
     } catch (err) {
       console.error('[Colaboração] Erro ao carregar comentários:', err)
     } finally {
       setLoadingComments(false)
     }
-  }
+  }, [fetchComments])
+
+  useEffect(() => {
+    if (!activePageId || !pagesFolderId) return
+    loadComments(activePageId)
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') loadComments(activePageId)
+    }, COMMENTS_POLL_MS)
+    return () => clearInterval(timer)
+  }, [activePageId, pagesFolderId, loadComments])
 
   /**
-   * Persiste o array de comentários de uma página no Drive.
+   * Relê o arquivo, aplica a mudança e grava. Reler antes evita apagar
+   * comentários que outra pessoa fez desde a última atualização.
    */
-  async function saveComments(pageId, comments) {
-    const fileId = await getOrCreateCommentsFile(pageId)
-    // Rotacionar se exceder limite
-    const trimmed = comments.slice(-MAX_COMMENTS_FILE)
-    await safeRequest(() => driveUpload(fileId, { comments: trimmed }, accessToken))
-  }
-
-  /**
-   * Adiciona um comentário a uma página.
-   *
-   * targetType: 'page' | 'block' | 'selection'
-   * targetId: blockId (para block) ou null (para page)
-   * selectedText: texto selecionado (para selection)
-   */
-  async function addComment(pageId, { text, targetType = 'page', targetId = null, selectedText = null }) {
-    if (!text.trim()) return
+  const mutateComments = useCallback(async (pageId, change) => {
     setSavingComment(true)
+    writing.current = true
     try {
-      const comment = {
-        id: crypto.randomUUID(),
-        pageId,
-        targetType,
-        targetId,
-        selectedText,
-        text: text.trim(),
-        author: {
-          id:        currentUser.id,
-          name:      currentUser.name,
-          email:     currentUser.email,
-          avatarUrl: currentUser.avatarUrl,
-        },
-        createdAt: new Date().toISOString(),
-        resolved:  false,
-        replies:   [],
-      }
-
-      setCommentsByPage(prev => {
-        const list = [...(prev[pageId] ?? []), comment]
-        return { ...prev, [pageId]: list }
-      })
-
-      const updated = [...(commentsByPage[pageId] ?? []), comment]
-      await saveComments(pageId, updated)
+      const next = change(await fetchComments(pageId)).slice(-MAX_COMMENTS_FILE)
+      await files.write(`${pageId}_comments.json`, pagesFolderId, { comments: next })
+      setCommentsByPage(prev => ({ ...prev, [pageId]: next }))
     } finally {
+      writing.current = false
       setSavingComment(false)
     }
-  }
+  }, [fetchComments, files, pagesFolderId])
 
-  /**
-   * Responde a um comentário existente.
-   */
-  async function replyToComment(pageId, commentId, text) {
-    if (!text.trim()) return
+  const newEntry = (text) => ({
+    id: crypto.randomUUID(),
+    text: text.trim(),
+    author: currentUser ?? { id: null, name: 'Você' },
+    createdAt: new Date().toISOString(),
+  })
 
-    const reply = {
-      id: crypto.randomUUID(),
-      text: text.trim(),
-      author: {
-        id:        currentUser.id,
-        name:      currentUser.name,
-        email:     currentUser.email,
-        avatarUrl: currentUser.avatarUrl,
-      },
-      createdAt: new Date().toISOString(),
-    }
+  /** target: { targetType: 'page' | 'block', targetId, selectedText } */
+  const addComment = (pageId, { text, targetType = 'page', targetId = null, selectedText = null }) =>
+    mutateComments(pageId, list => [...list, {
+      ...newEntry(text), pageId, targetType, targetId, selectedText, resolved: false, replies: [],
+    }])
 
-    const updated = (commentsByPage[pageId] ?? []).map(c =>
-      c.id === commentId
-        ? { ...c, replies: [...(c.replies ?? []), reply] }
-        : c
-    )
+  const patchComment = (pageId, id, fn) =>
+    mutateComments(pageId, list => list.map(c => (c.id === id ? fn(c) : c)))
 
-    setCommentsByPage(prev => ({ ...prev, [pageId]: updated }))
-    await saveComments(pageId, updated)
-  }
+  const replyToComment = (pageId, id, text) =>
+    patchComment(pageId, id, c => ({ ...c, replies: [...(c.replies ?? []), newEntry(text)] }))
 
-  /**
-   * Resolve ou reabre um comentário.
-   */
-  async function resolveComment(pageId, commentId, resolved = true) {
-    const updated = (commentsByPage[pageId] ?? []).map(c =>
-      c.id === commentId ? { ...c, resolved, resolvedAt: resolved ? new Date().toISOString() : null } : c
-    )
-    setCommentsByPage(prev => ({ ...prev, [pageId]: updated }))
-    await saveComments(pageId, updated)
-  }
+  const resolveComment = (pageId, id, resolved = true) =>
+    patchComment(pageId, id, c => ({ ...c, resolved, resolvedAt: resolved ? new Date().toISOString() : null }))
 
-  /**
-   * Remove um comentário (somente o autor).
-   */
-  async function deleteComment(pageId, commentId) {
-    const updated = (commentsByPage[pageId] ?? []).filter(c => c.id !== commentId)
-    setCommentsByPage(prev => ({ ...prev, [pageId]: updated }))
-    await saveComments(pageId, updated)
-  }
+  const deleteComment = (pageId, id) =>
+    mutateComments(pageId, list => list.filter(c => c.id !== id))
 
-  /** Comentários de uma página, ordenados do mais recente */
-  function getComments(pageId, { includeResolved = false } = {}) {
-    const list = commentsByPage[pageId] ?? []
-    return includeResolved ? list : list.filter(c => !c.resolved)
-  }
+  const getComments = (pageId) => commentsByPage[pageId] ?? []
 
-  /** Quantidade de comentários abertos de um bloco */
-  function getBlockCommentCount(pageId, blockId) {
-    return (commentsByPage[pageId] ?? []).filter(
-      c => c.targetId === blockId && !c.resolved
-    ).length
-  }
+  const getBlockCommentCount = (pageId, blockId) =>
+    getComments(pageId).filter(c => c.targetId === blockId && !c.resolved).length
 
   // ═══════════════════════════════════════════════════════════════
-  // PRESENÇA (polling no Drive)
+  // PRESENÇA (_presence.json + heartbeat)
   // ═══════════════════════════════════════════════════════════════
 
-  /**
-   * Obtém/cria o arquivo _presence.json da biblioteca.
-   */
-  async function getOrCreatePresenceFile() {
-    if (presenceFileId.current) return presenceFileId.current
+  const [onlineUsers, setOnlineUsers] = useState([])
+  const userId = currentUser?.id
+  const userRef = useRef(currentUser)
+  userRef.current = currentUser
 
-    const name = '_presence.json'
-    let file = await safeRequest(() => driveFindFile(name, libraryId, accessToken))
+  // Só roda em bibliotecas compartilhadas e com a aba visível
+  useEffect(() => {
+    if (!shared || !userId) { setOnlineUsers([]); return }
+    let stopped = false
 
-    if (!file) {
-      const fileId = await safeRequest(() =>
-        driveCreate(name, libraryId, { users: [] }, accessToken)
-      )
-      presenceFileId.current = fileId
-      return fileId
+    async function heartbeat() {
+      if (document.visibilityState !== 'visible') return
+      try {
+        const id = await files.find(DRIVE_FILE_NAMES.PRESENCE, libraryId)
+        const data = id ? await readFile(id, BG) : null
+        const others = (data?.users ?? []).filter(u => u.userId !== userId && isAlive(u))
+        if (stopped) return
+        setOnlineUsers(others)
+        const { name, avatarUrl } = userRef.current
+        await files.write(DRIVE_FILE_NAMES.PRESENCE, libraryId, {
+          users: [...others, { userId, name, avatarUrl, pageId: activePageId, lastSeen: new Date().toISOString() }],
+        }, BG)
+      } catch { /* presença é best-effort: leitores não podem gravar */ }
     }
 
-    presenceFileId.current = file.id
-    return file.id
-  }
-
-  /**
-   * Heartbeat: atualiza a presença do usuário atual no Drive.
-   * Chamado a cada PRESENCE_POLL_MS.
-   */
-  const sendHeartbeat = useCallback(async () => {
-    if (!accessToken || !currentUser?.id || !libraryId) return
-    try {
-      const fileId = await getOrCreatePresenceFile()
-      const data   = await driveReadJson(fileId, accessToken) ?? { users: [] }
-
-      const now   = new Date().toISOString()
-      const me    = {
-        userId:    currentUser.id,
-        name:      currentUser.name,
-        avatarUrl: currentUser.avatarUrl,
-        pageId:    activePageId,
-        lastSeen:  now,
-      }
-
-      // Filtrar TTL + substituir registro próprio
-      const filtered = (data.users ?? []).filter(u => {
-        if (u.userId === currentUser.id) return false
-        return (Date.now() - new Date(u.lastSeen).getTime()) < PRESENCE_TTL_MS
-      })
-
-      const updated = [...filtered, me]
-      await driveUpload(fileId, { users: updated }, accessToken)
-      setOnlineUsers(updated.filter(u => u.userId !== currentUser.id))
-    } catch (err) {
-      // Falha silenciosa — presença é best-effort
-      if (err.status === 401) onTokenExpired?.()
-    }
-  }, [accessToken, currentUser, libraryId, activePageId])
-
-  /**
-   * Poll: lê a presença dos outros usuários.
-   */
-  const pollPresence = useCallback(async () => {
-    if (!accessToken || !libraryId) return
-    try {
-      const fileId = await getOrCreatePresenceFile()
-      const data   = await driveReadJson(fileId, accessToken)
-      const alive  = (data?.users ?? []).filter(u => {
-        if (u.userId === currentUser?.id) return false
-        return (Date.now() - new Date(u.lastSeen).getTime()) < PRESENCE_TTL_MS
-      })
-      setOnlineUsers(alive)
-    } catch { /* silencioso */ }
-  }, [accessToken, libraryId, currentUser])
-
-  // ─── Polling loops ────────────────────────────────────────────
-
-  // Presença: heartbeat + poll simultâneos
-  useEffect(() => {
-    if (!accessToken || !libraryId) return
-
-    sendHeartbeat()
-    const interval = setInterval(() => {
-      sendHeartbeat()
-      pollPresence()
-    }, PRESENCE_POLL_MS)
-
-    return () => clearInterval(interval)
-  }, [sendHeartbeat, pollPresence, accessToken, libraryId])
-
-  // Comentários: poll ao trocar de página
-  useEffect(() => {
-    if (!activePageId) return
-
-    loadComments(activePageId)
-    const interval = setInterval(() => loadComments(activePageId), COMMENTS_POLL_MS)
-    return () => clearInterval(interval)
-  }, [activePageId, accessToken])
-
-  // Permissões: carregar ao montar
-  useEffect(() => {
-    loadPermissions()
-  }, [libraryId, accessToken])
+    heartbeat()
+    const timer = setInterval(heartbeat, PRESENCE_POLL_MS)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [shared, userId, libraryId, activePageId, files])
 
   // ─── Context value ────────────────────────────────────────────
 
   const value = {
-    // Compartilhamento
-    permissions,
-    isPublic,
-    sharingOpen,
-    sharingError,
-    setSharingOpen,
-    shareWithEmail,
-    setPublicLink,
-    updatePermission,
-    removePermission,
-    getPublicLink,
-    loadPermissions,
+    permissions, isPublic: permissions.some(p => p.type === 'anyone'), sharingError,
+    shareWithEmail, setPublicLink, updatePermission, removePermission, getPublicLink, loadPermissions,
 
-    // Comentários
-    loadingComments,
-    savingComment,
-    addComment,
-    replyToComment,
-    resolveComment,
-    deleteComment,
-    getComments,
-    getBlockCommentCount,
+    loadingComments, savingComment, canComment: Boolean(pagesFolderId),
+    loadComments, addComment, replyToComment, resolveComment, deleteComment,
+    getComments, getBlockCommentCount,
 
-    // Presença
     onlineUsers,
-
-    // Página ativa (para presença)
-    activePageId,
-    setActivePageId,
   }
 
   return (

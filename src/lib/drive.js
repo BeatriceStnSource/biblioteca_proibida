@@ -1,23 +1,31 @@
 /**
- * drive.js — Wrapper para Google Drive API v3
+ * drive.js — Wrapper para Google Drive API v3 (REST via fetch)
  *
- * Todas as operações passam por _request(), que intercepta erros 401
- * e renova o token OAuth automaticamente antes de tentar novamente.
+ * Todas as operações passam por driveFetch(), que anexa o token, repete
+ * chamadas em erros temporários e, em 401, avisa o app que a sessão expirou
+ * e espera o usuário reconectar antes de tentar de novo.
  *
- * Nunca chame gapi.client.drive diretamente fora deste módulo.
+ * Nunca chame a API do Drive diretamente fora deste módulo.
  */
 
-import { DRIVE_PAGE_SIZE } from './constants.js'
+const API    = 'https://www.googleapis.com/drive/v3'
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
+const FOLDER_MIME = 'application/vnd.google-apps.folder'
 
-// ─── Token store (em memória — basta para a sessão do navegador) ──
+const RECONNECT_TIMEOUT_MS = 10 * 60 * 1000
+
+// ─── Token store (em memória) ─────────────────────────────────────
 let _accessToken = null
 let _tokenClient = null
+let _onExpired   = null
+let _waiters     = []
 
 export function setAccessToken(token) {
   _accessToken = token
-  // Injeta nos headers do gapi.client
-  if (window.gapi?.client) {
-    window.gapi.client.setToken({ access_token: token })
+  if (token) {
+    const waiting = _waiters
+    _waiters = []
+    waiting.forEach(w => w.resolve(token))
   }
 }
 
@@ -25,291 +33,276 @@ export function getAccessToken() {
   return _accessToken
 }
 
+/** Registra o callback chamado quando o Drive responde 401. */
+export function onSessionExpired(fn) {
+  _onExpired = fn
+}
+
+/** Cancela quem está esperando reconexão (usado ao sair da conta). */
+export function rejectPendingAuth() {
+  const waiting = _waiters
+  _waiters = []
+  waiting.forEach(w => w.reject(new Error('Sessão encerrada.')))
+}
+
+function waitForNewToken() {
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject }
+    _waiters.push(waiter)
+    setTimeout(() => {
+      _waiters = _waiters.filter(w => w !== waiter)
+      reject(new Error('Sessão expirada. Reconecte-se ao Google.'))
+    }, RECONNECT_TIMEOUT_MS)
+  })
+}
+
 // ─── Inicialização OAuth ──────────────────────────────────────────
 export function initTokenClient(clientId, scope, onSuccess, onError) {
-  if (!window.google?.accounts?.oauth2) {
-    console.error('[Drive] Google Identity Services não carregado ainda.')
-    return
-  }
-
   _tokenClient = window.google.accounts.oauth2.initTokenClient({
     client_id: clientId,
     scope,
     callback: (response) => {
-      if (response.error) {
-        console.error('[Drive] Erro OAuth:', response.error)
-        onError?.(response.error)
+      if (response.error || !response.access_token) {
+        onError?.(response.error ?? 'unknown')
         return
       }
-      setAccessToken(response.access_token)
-      onSuccess?.(response.access_token)
+      onSuccess?.(response)
     },
+    // Popup bloqueado ou fechado pelo usuário
+    error_callback: (err) => onError?.(err?.type ?? 'unknown'),
   })
-
   return _tokenClient
 }
 
-export function requestToken(prompt = 'consent') {
-  if (!_tokenClient) {
-    throw new Error('[Drive] tokenClient não inicializado. Chame initTokenClient primeiro.')
-  }
-  _tokenClient.requestAccessToken({ prompt })
-}
-
-// ─── Renovação silenciosa de token ────────────────────────────────
-async function refreshToken() {
-  return new Promise((resolve, reject) => {
-    if (!_tokenClient) {
-      reject(new Error('[Drive] tokenClient não disponível para refresh.'))
-      return
-    }
-
-    const originalCallback = _tokenClient.callback
-
-    _tokenClient.callback = (response) => {
-      _tokenClient.callback = originalCallback // restaura
-      if (response.error || !response.access_token) {
-        reject(new Error('[Drive] Falha ao renovar token: ' + response.error))
-        return
-      }
-      setAccessToken(response.access_token)
-      resolve(response.access_token)
-    }
-
-    // prompt vazio = silencioso se a sessão Google ainda está ativa
-    _tokenClient.requestAccessToken({ prompt: '' })
-  })
+/**
+ * Abre o popup do Google. Chame sempre a partir de um clique:
+ * sem gesto do usuário os navegadores bloqueiam a janela.
+ */
+export function requestToken({ prompt = '', loginHint } = {}) {
+  if (!_tokenClient) throw new Error('Login do Google ainda não carregou.')
+  _tokenClient.requestAccessToken({ prompt, ...(loginHint ? { login_hint: loginHint } : {}) })
 }
 
 // ─── Interceptor central ──────────────────────────────────────────
-async function _request(fn) {
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+async function isRateLimit(res) {
+  if (res.status !== 403) return false
   try {
-    return await fn()
-  } catch (err) {
-    const status = err?.result?.error?.code ?? err?.status
-    if (status === 401) {
-      console.warn('[Drive] Token expirado — renovando...')
-      await refreshToken()
-      return await fn() // retry com token novo
+    const body = await res.clone().json()
+    return /rateLimit/i.test(body?.error?.errors?.[0]?.reason ?? '')
+  } catch { return false }
+}
+
+/**
+ * @param {string} url
+ * @param {RequestInit} [options]
+ * @param {{ background?: boolean }} [cfg] — background: em 401 falha na hora,
+ *        sem esperar reconexão (polling de presença/comentários).
+ */
+export async function driveFetch(url, options = {}, { background = false } = {}) {
+  // Criações não são repetidas em erro de servidor, para não duplicar arquivos
+  const retriable = (options.method ?? 'GET') !== 'POST'
+
+  for (let attempt = 0; ; attempt++) {
+    const tokenUsed = _accessToken
+    let res
+    try {
+      res = await fetch(url, {
+        ...options,
+        headers: { ...(options.headers ?? {}), Authorization: `Bearer ${tokenUsed}` },
+      })
+    } catch (err) {
+      if (retriable && attempt < 2) { await sleep(500 * 2 ** attempt); continue }
+      throw err
     }
-    console.error('[Drive] Erro na requisição:', err)
-    throw err
+
+    if (res.ok) return res
+
+    if (res.status === 401) {
+      // Outra chamada pode já ter recebido um token novo
+      if (tokenUsed !== _accessToken && _accessToken) continue
+      _onExpired?.()
+      if (!background) { await waitForNewToken(); continue }
+    }
+
+    const limited = res.status === 429 || await isRateLimit(res)
+    if ((limited || (retriable && res.status >= 500)) && attempt < 3) {
+      await sleep(600 * 2 ** attempt)
+      continue
+    }
+
+    const error = new Error(`Erro ${res.status} no Google Drive`)
+    error.status = res.status
+    throw error
   }
 }
 
-// ─── Helpers de serialização ──────────────────────────────────────
-function toJson(data) {
-  return JSON.stringify(data, null, 2)
+async function driveJSON(url, options, cfg) {
+  const res = await driveFetch(url, options, cfg)
+  if (res.status === 204) return null
+  const text = await res.text()
+  return text ? JSON.parse(text) : null
 }
 
-async function parseResponse(response) {
-  return response.result
+const qs  = params => `?${new URLSearchParams(params)}`
+const esc = s => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+
+/** Executa fn sobre os itens com no máximo `limit` chamadas simultâneas. */
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i], i)
+    }
+  }))
+  return out
 }
 
 // ─── API pública ──────────────────────────────────────────────────
 
-/**
- * Lista arquivos em uma pasta (paginado, máx. DRIVE_PAGE_SIZE).
- * @param {string} folderId
- * @param {string} [mimeType] — filtrar por mimeType opcional
- * @returns {Promise<Array>}
- */
-export async function listFiles(folderId, mimeType = null) {
-  return _request(async () => {
-    let q = `'${folderId}' in parents and trashed = false`
-    if (mimeType) q += ` and mimeType = '${mimeType}'`
+/** Lista TODOS os arquivos de uma pasta (segue a paginação do Drive). */
+export async function listFiles(folderId, mimeType = null, cfg) {
+  let q = `'${esc(folderId)}' in parents and trashed = false`
+  if (mimeType) q += ` and mimeType = '${mimeType}'`
 
-    const res = await window.gapi.client.drive.files.list({
+  const files = []
+  let pageToken
+  do {
+    const data = await driveJSON(`${API}/files${qs({
       q,
-      fields: 'files(id, name, mimeType, createdTime, modifiedTime, appProperties)',
-      pageSize: DRIVE_PAGE_SIZE,
-      orderBy: 'modifiedTime desc',
-    })
-    return res.result.files ?? []
+      fields:   'nextPageToken, files(id, name, mimeType, createdTime, modifiedTime)',
+      pageSize: 1000,
+      orderBy:  'modifiedTime desc',
+      ...(pageToken ? { pageToken } : {}),
+    })}`, undefined, cfg)
+    files.push(...(data.files ?? []))
+    pageToken = data.nextPageToken
+  } while (pageToken)
+  return files
+}
+
+export async function listFolders(parentId) {
+  return listFiles(parentId, FOLDER_MIME)
+}
+
+/** Procura um arquivo pelo nome dentro de uma pasta. */
+export async function findFile(folderId, name, cfg) {
+  const data = await driveJSON(`${API}/files${qs({
+    q: `name = '${esc(name)}' and '${esc(folderId)}' in parents and trashed = false`,
+    fields: 'files(id, name, modifiedTime)',
+  })}`, undefined, cfg)
+  return data.files?.[0] ?? null
+}
+
+/** Lê o conteúdo JSON de um arquivo. */
+export async function readFile(fileId, cfg) {
+  return driveJSON(`${API}/files/${fileId}?alt=media`, undefined, cfg)
+}
+
+/** Lê um arquivo binário (imagem, anexo) como Blob. */
+export async function readBlob(fileId) {
+  const res = await driveFetch(`${API}/files/${fileId}?alt=media`, undefined, { background: true })
+  return res.blob()
+}
+
+function multipart(metadata, content, contentType) {
+  const boundary = `biblioteca-${crypto.randomUUID()}`
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary="${boundary}"` },
+    body: new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      JSON.stringify(metadata),
+      `\r\n--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`,
+      content,
+      `\r\n--${boundary}--`,
+    ]),
+  }
+}
+
+const UPLOAD_FIELDS = { uploadType: 'multipart', fields: 'id,name,mimeType,createdTime,modifiedTime' }
+
+/** Cria um novo arquivo JSON em uma pasta. */
+export async function createFile(folderId, name, data, cfg) {
+  return driveJSON(`${UPLOAD}/files${qs(UPLOAD_FIELDS)}`, multipart(
+    { name, mimeType: 'application/json', parents: [folderId] },
+    JSON.stringify(data, null, 2),
+    'application/json; charset=UTF-8',
+  ), cfg)
+}
+
+/** Atualiza o conteúdo de um arquivo JSON existente. */
+export async function updateFile(fileId, data, cfg) {
+  return driveJSON(`${UPLOAD}/files/${fileId}${qs({ uploadType: 'media', fields: 'id,modifiedTime' })}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify(data, null, 2),
+  }, cfg)
+}
+
+/** Move um arquivo ou pasta para a lixeira do Drive (recuperável por 30 dias). */
+export async function trashFile(fileId) {
+  return driveJSON(`${API}/files/${fileId}?fields=id`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trashed: true }),
   })
 }
 
-/**
- * Lê o conteúdo JSON de um arquivo.
- * @param {string} fileId
- * @returns {Promise<Object>}
- */
-export async function readFile(fileId) {
-  return _request(async () => {
-    const res = await window.gapi.client.drive.files.get({
-      fileId,
-      alt: 'media',
-    })
-    // gapi retorna string ou objeto dependendo do content-type
-    const raw = typeof res.body === 'string' ? res.body : JSON.stringify(res.result)
-    return JSON.parse(raw)
+export async function renameFile(fileId, name) {
+  return driveJSON(`${API}/files/${fileId}?fields=id,name`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
   })
 }
 
-/**
- * Cria um novo arquivo JSON em uma pasta.
- * @param {string} folderId
- * @param {string} name — nome do arquivo (ex: "uuid.json")
- * @param {Object} data — conteúdo a salvar
- * @returns {Promise<{id: string}>}
- */
-export async function createFile(folderId, name, data) {
-  return _request(async () => {
-    const metadata = {
-      name,
-      mimeType: 'application/json',
-      parents: [folderId],
-    }
-
-    const body = toJson(data)
-    const boundary = '-------bibliotecabound'
-    const delimiter = `\r\n--${boundary}\r\n`
-    const closeDelimiter = `\r\n--${boundary}--`
-
-    const multipartBody =
-      delimiter +
-      'Content-Type: application/json\r\n\r\n' +
-      JSON.stringify(metadata) +
-      delimiter +
-      'Content-Type: application/json\r\n\r\n' +
-      body +
-      closeDelimiter
-
-    const res = await window.gapi.client.request({
-      path: '/upload/drive/v3/files',
-      method: 'POST',
-      params: { uploadType: 'multipart', fields: 'id,name' },
-      headers: { 'Content-Type': `multipart/related; boundary="${boundary}"` },
-      body: multipartBody,
-    })
-
-    return res.result
-  })
-}
-
-/**
- * Atualiza o conteúdo de um arquivo existente.
- * @param {string} fileId
- * @param {Object} data
- * @returns {Promise<{id: string}>}
- */
-export async function updateFile(fileId, data) {
-  return _request(async () => {
-    const res = await window.gapi.client.request({
-      path: `/upload/drive/v3/files/${fileId}`,
-      method: 'PATCH',
-      params: { uploadType: 'media', fields: 'id' },
-      headers: { 'Content-Type': 'application/json' },
-      body: toJson(data),
-    })
-    return res.result
-  })
-}
-
-/**
- * Deleta um arquivo (move para lixeira).
- * @param {string} fileId
- */
-export async function deleteFile(fileId) {
-  return _request(async () => {
-    await window.gapi.client.drive.files.delete({ fileId })
-  })
-}
-
-/**
- * Cria uma pasta no Drive.
- * @param {string} parentId
- * @param {string} name
- * @returns {Promise<{id: string, name: string}>}
- */
 export async function createFolder(parentId, name) {
-  return _request(async () => {
-    const res = await window.gapi.client.drive.files.create({
-      resource: {
-        name,
-        mimeType: 'application/vnd.google-apps.folder',
-        parents: [parentId],
-      },
-      fields: 'id,name',
-    })
-    return res.result
+  return driveJSON(`${API}/files?fields=id,name`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId] }),
   })
+}
+
+/** Devolve o ID da subpasta, criando-a se não existir. */
+export async function ensureFolder(parentId, name) {
+  const found = await findFile(parentId, name)
+  return (found ?? await createFolder(parentId, name)).id
 }
 
 /**
- * Faz upload de uma imagem para uma pasta.
- * @param {string} folderId
- * @param {File} file — objeto File do navegador
- * @returns {Promise<{id: string, name: string, webViewLink: string}>}
+ * Envia um arquivo (imagem, anexo) para uma pasta.
+ * O arquivo continua privado: o app o exibe com o token do usuário
+ * (veja useDriveSrc), sem criar link público.
  */
-export async function uploadImage(folderId, file) {
-  return _request(async () => {
-    const ext = file.name.split('.').pop() || 'jpg'
-    const uuid = crypto.randomUUID()
-    const name = `${uuid}.${ext}`
-
-    const base64 = await new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(reader.result.split(',')[1])
-      reader.onerror = reject
-      reader.readAsDataURL(file)
-    })
-
-    const boundary = '-------bibliotecaimgbound'
-    const delimiter = `\r\n--${boundary}\r\n`
-    const closeDelimiter = `\r\n--${boundary}--`
-
-    const metadata = { name, mimeType: file.type, parents: [folderId] }
-    const multipartBody =
-      delimiter +
-      'Content-Type: application/json\r\n\r\n' +
-      JSON.stringify(metadata) +
-      delimiter +
-      `Content-Type: ${file.type}\r\nContent-Transfer-Encoding: base64\r\n\r\n` +
-      base64 +
-      closeDelimiter
-
-    const res = await window.gapi.client.request({
-      path: '/upload/drive/v3/files',
-      method: 'POST',
-      params: { uploadType: 'multipart', fields: 'id,name,webViewLink,webContentLink' },
-      headers: { 'Content-Type': `multipart/related; boundary="${boundary}"` },
-      body: multipartBody,
-    })
-
-    // Torna o arquivo público para leitura (necessário para exibir imagens no app)
-    await window.gapi.client.drive.permissions.create({
-      fileId: res.result.id,
-      resource: { role: 'reader', type: 'anyone' },
-    })
-
-    return {
-      ...res.result,
-      // URL direta para exibição no <img>
-      src: `https://drive.google.com/uc?export=view&id=${res.result.id}`,
-    }
-  })
+export async function uploadAsset(folderId, file) {
+  const ext  = file.name.includes('.') ? file.name.split('.').pop() : 'bin'
+  const mime = file.type || 'application/octet-stream'
+  const res  = await driveJSON(`${UPLOAD}/files${qs(UPLOAD_FIELDS)}`, multipart(
+    { name: `${crypto.randomUUID()}.${ext}`, mimeType: mime, parents: [folderId] },
+    file,
+    mime,
+  ))
+  return { url: `drive:${res.id}`, name: file.name, size: file.size, mime }
 }
 
-/**
- * Busca arquivos cujo conteúdo contenha o termo (fullText search do Drive).
- * @param {string} query
- * @param {string[]} [folderIds] — restringir pastas
- * @returns {Promise<Array>}
- */
-export async function searchFiles(query, folderIds = []) {
-  return _request(async () => {
-    let q = `fullText contains '${query.replace(/'/g, "\\'")}' and trashed = false`
-    if (folderIds.length > 0) {
-      const parentClauses = folderIds.map(id => `'${id}' in parents`).join(' or ')
-      q += ` and (${parentClauses})`
-    }
+// ─── Permissões (compartilhamento) ────────────────────────────────
 
-    const res = await window.gapi.client.drive.files.list({
-      q,
-      fields: 'files(id, name, modifiedTime)',
-      pageSize: DRIVE_PAGE_SIZE,
-    })
-    return res.result.files ?? []
-  })
+const permUrl = (fileId, id = '') => `${API}/files/${fileId}/permissions${id ? `/${id}` : ''}`
+const jsonBody = (method, data) => ({
+  method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+})
+
+export async function listPermissions(fileId, cfg) {
+  const data = await driveJSON(
+    `${permUrl(fileId)}?fields=permissions(id,emailAddress,role,displayName,type)`, undefined, cfg)
+  return data.permissions ?? []
 }
+export const createPermission = (fileId, data)     => driveJSON(permUrl(fileId), jsonBody('POST', data))
+export const patchPermission  = (fileId, id, role) => driveJSON(permUrl(fileId, id), jsonBody('PATCH', { role }))
+export const deletePermission = (fileId, id)       => driveJSON(permUrl(fileId, id), { method: 'DELETE' })

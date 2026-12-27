@@ -10,7 +10,8 @@ export default {
         card:        '#F5EDD6', // papel envelhecido
         'card-hover':'#EDE0C4', // papel claro
         texto:       '#2C1810', // tinta
-        'texto-suave':'#6B4C3B',// tinta desbotada
+        // Muda conforme a superfície: claro na madeira, escuro no papel (index.css)
+        'texto-suave':'rgb(var(--suave-rgb) / <alpha-value>)',
         destaque:    '#8B4513', // couro
         ouro:        '#C9A84C', // dourado de lombada
         borda:       '#5C3D1E', // madeira clara

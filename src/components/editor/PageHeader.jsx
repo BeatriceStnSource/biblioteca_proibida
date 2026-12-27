@@ -1,190 +1,137 @@
 /**
- * PageHeader.jsx
- *
- * Cabeçalho da página: emoji (picker), capa (imagem) e título.
- * O emoji é sempre visível, não apenas em modo edição (fix da Fase 1).
+ * PageHeader.jsx — Capa, ícone e título da página
  */
 
-import React, { useState, useRef } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
+import { useDriveSrc } from '../../hooks/useDriveSrc.js'
+import { useLibrary } from '../../contexts/LibraryContext.jsx'
+import { useToast } from '../ui/Toast.jsx'
+import { safeUrl } from '../../lib/url.js'
 
-// ─── Emojis sugeridos para ícone de página ─────────────────────────
 const EMOJI_SUGERIDOS = [
   '📖','📝','📚','📄','✍️','🖊️','🗒️','📋','🗂️','📁',
   '🎭','🗺️','🔮','🌟','⚡','🎯','🏆','🌿','🎨','🔬',
   '💡','🔑','🏛️','⚗️','🦋','🌙','🌊','🔥','❄️','🎵',
+  '🐉','⚔️','🛡️','👑','🕯️','🦉',
 ]
 
-function EmojiPicker({ current, onSelect, onClose }) {
-  const [query, setQuery] = useState('')
-
+function EmojiPicker({ onSelect, onClose }) {
+  const [custom, setCustom] = useState('')
+  const pick = emoji => { onSelect(emoji); onClose() }
   return (
-    <div className="absolute z-50 top-full left-0 mt-2 bg-superficie border border-borda rounded shadow-livro p-3 w-64 animate-fade-in">
-      <input
-        autoFocus
-        value={query}
-        onChange={e => setQuery(e.target.value)}
-        placeholder="Filtrar emoji…"
-        className="input-biblioteca w-full text-sm mb-2"
-      />
-      <div className="grid grid-cols-8 gap-1">
-        {EMOJI_SUGERIDOS
-          .filter(e => !query || e.includes(query))
-          .map(emoji => (
-            <button
-              key={emoji}
-              onClick={() => { onSelect(emoji); onClose() }}
-              className="w-7 h-7 flex items-center justify-center text-lg rounded hover:bg-white/10 transition-colors"
-              title={emoji}
-            >
-              {emoji}
-            </button>
-          ))
-        }
+    <>
+      <div className="fixed inset-0 z-40" onClick={onClose} />
+      <div className="absolute z-50 top-full left-0 mt-2 bg-superficie border border-borda rounded shadow-livro p-3 w-64 animate-fade-in">
+        <form className="flex gap-1 mb-2" onSubmit={e => { e.preventDefault(); if (custom.trim()) pick(custom.trim()) }}>
+          <input
+            autoFocus value={custom} onChange={e => setCustom(e.target.value)} maxLength={16}
+            onKeyDown={e => { if (e.key === 'Escape') onClose() }}
+            placeholder="Digite ou cole um emoji" className="input-biblioteca flex-1 min-w-0 py-1"
+          />
+          <button className="btn-primario px-2 py-1">OK</button>
+        </form>
+        <div className="grid grid-cols-8 gap-1">
+          {EMOJI_SUGERIDOS.map(emoji => (
+            <button key={emoji} type="button" onClick={() => pick(emoji)} className="w-7 h-7 text-lg rounded hover:bg-white/10">{emoji}</button>
+          ))}
+        </div>
+        <button type="button" onClick={() => pick(null)} className="mt-2 w-full text-xs font-sans text-texto-suave hover:text-card py-1">Remover ícone</button>
       </div>
-      <button
-        onClick={() => { onSelect(null); onClose() }}
-        className="mt-2 w-full text-xs font-sans text-texto-suave hover:text-card transition-colors text-center py-1"
-      >
-        Remover ícone
-      </button>
-    </div>
+    </>
   )
 }
 
-export function PageHeader({ icon, cover, title, onIconChange, onCoverChange, onTitleChange }) {
-  const [showPicker, setShowPicker]       = useState(false)
-  const [showCoverInput, setShowCoverInput] = useState(false)
-  const [coverInput, setCoverInput]         = useState(cover ?? '')
-  const titleRef                            = useRef(null)
+function CoverForm({ onPick, onClose }) {
+  const { uploadAsset } = useLibrary()
+  const toast   = useToast()
+  const fileRef = useRef(null)
+  const [url, setUrl]   = useState('')
+  const [busy, setBusy] = useState(false)
 
-  function handleTitleKeyDown(e) {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      // Mover foco para o primeiro bloco do editor
-      document.querySelector('[data-block-editor]')?.focus()
+  async function upload(file) {
+    if (!file) return
+    setBusy(true)
+    try { onPick((await uploadAsset(file)).url) } catch {
+      toast.error('Não foi possível enviar a imagem para o Drive.')
+      setBusy(false)
     }
   }
 
   return (
-    <div className="mb-6">
-      {/* Imagem de capa */}
-      {cover ? (
-        <div className="relative w-full h-36 mb-4 -mx-8 group" style={{ width: 'calc(100% + 4rem)' }}>
-          <img
-            src={cover}
-            alt="Capa"
-            className="w-full h-full object-cover"
-          />
-          {/* Overlay ao hover */}
-          <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-end justify-end p-3 opacity-0 group-hover:opacity-100">
-            <button
-              onClick={() => { onCoverChange(null); setShowCoverInput(false) }}
-              className="btn-ghost text-xs bg-black/50"
-            >
-              Remover capa
-            </button>
-            <button
-              onClick={() => setShowCoverInput(true)}
-              className="btn-ghost text-xs bg-black/50 ml-1"
-            >
-              Trocar capa
-            </button>
-          </div>
-        </div>
-      ) : null}
+    <form
+      className="flex flex-wrap gap-2 mb-3"
+      onSubmit={e => { e.preventDefault(); if (safeUrl(url)) onPick(safeUrl(url)) }}
+    >
+      <input
+        autoFocus value={url} onChange={e => setUrl(e.target.value)} disabled={busy}
+        onKeyDown={e => { if (e.key === 'Escape') onClose() }}
+        placeholder="Endereço da imagem de capa…" className="input-biblioteca flex-1 min-w-[12rem]"
+      />
+      <button className="btn-primario" disabled={busy || !url.trim()}>OK</button>
+      <button type="button" disabled={busy} onClick={() => fileRef.current.click()} className="px-3 py-2 rounded border border-borda/60 text-sm font-sans text-texto hover:bg-black/5">
+        {busy ? 'Enviando…' : 'Enviar arquivo'}
+      </button>
+      <button type="button" onClick={onClose} className="px-2 text-sm font-sans text-texto-suave">Cancelar</button>
+      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => upload(e.target.files?.[0])} />
+    </form>
+  )
+}
 
-      {/* Input de URL de capa */}
-      {showCoverInput && (
-        <div className="flex gap-2 mb-3">
-          <input
-            autoFocus
-            type="url"
-            value={coverInput}
-            onChange={e => setCoverInput(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') { onCoverChange(coverInput); setShowCoverInput(false) }
-              if (e.key === 'Escape') setShowCoverInput(false)
-            }}
-            placeholder="URL da imagem de capa…"
-            className="input-biblioteca flex-1 text-sm"
-          />
-          <button
-            onClick={() => { onCoverChange(coverInput); setShowCoverInput(false) }}
-            className="btn-primario text-sm"
-          >
-            OK
-          </button>
-          <button onClick={() => setShowCoverInput(false)} className="btn-ghost text-sm">
-            Cancelar
-          </button>
+export function PageHeader({ icon, cover, title, onIconChange, onCoverChange, onTitleChange, onEnter }) {
+  const [showPicker, setShowPicker] = useState(false)
+  const [showCover, setShowCover]   = useState(false)
+  const titleRef = useRef(null)
+  const coverSrc = useDriveSrc(cover)
+
+  // O título cresce conforme quebra linha
+  useLayoutEffect(() => {
+    const el = titleRef.current
+    const fit = () => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [title])
+
+  return (
+    <div className="mb-6 group/header">
+      {cover && (
+        <div className="relative h-40 mb-4 rounded overflow-hidden group/cover bg-black/10">
+          {coverSrc && <img src={coverSrc} alt="" className="w-full h-full object-cover" />}
+          <div className="absolute bottom-2 right-2 flex gap-1 opacity-0 group-hover/cover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button onClick={() => setShowCover(true)} className="px-2 py-1 rounded text-xs font-sans bg-black/70 text-white">Trocar capa</button>
+            <button onClick={() => onCoverChange(null)} className="px-2 py-1 rounded text-xs font-sans bg-black/70 text-white">Remover</button>
+          </div>
         </div>
       )}
 
-      {/* Área do ícone + título */}
+      {showCover && <CoverForm onPick={url => { onCoverChange(url); setShowCover(false) }} onClose={() => setShowCover(false)} />}
+
       <div className="flex items-start gap-3">
-        {/* Emoji — SEMPRE visível */}
         <div className="relative shrink-0">
           <button
-            onClick={() => setShowPicker(v => !v)}
-            className={`
-              text-4xl leading-none select-none
-              hover:opacity-80 transition-opacity
-              ${!icon ? 'opacity-30' : ''}
-            `}
-            title="Alterar ícone da página"
-          >
-            {icon ?? '📄'}
-          </button>
-
-          {showPicker && (
-            <EmojiPicker
-              current={icon}
-              onSelect={onIconChange}
-              onClose={() => setShowPicker(false)}
-            />
-          )}
+            onClick={() => setShowPicker(v => !v)} title="Alterar ícone da página" aria-label="Alterar ícone da página"
+            className={`text-4xl leading-none select-none hover:opacity-80 transition-opacity ${icon ? '' : 'opacity-30'}`}
+          >{icon ?? '📄'}</button>
+          {showPicker && <EmojiPicker onSelect={onIconChange} onClose={() => setShowPicker(false)} />}
         </div>
 
-        {/* Título */}
-        <div className="flex-1 min-w-0">
-          <div
-            ref={titleRef}
-            contentEditable
-            suppressContentEditableWarning
-            onInput={e => onTitleChange(e.currentTarget.textContent)}
-            onKeyDown={handleTitleKeyDown}
-            data-placeholder="Sem título"
-            className="
-              text-3xl font-serif font-bold text-texto
-              outline-none break-words
-              empty:before:content-[attr(data-placeholder)]
-              empty:before:text-texto-suave/30
-              empty:before:pointer-events-none
-            "
-            dangerouslySetInnerHTML={{ __html: title || '' }}
-          />
-        </div>
+        <textarea
+          ref={titleRef} rows={1} value={title} aria-label="Título da página" placeholder="Sem título"
+          onChange={e => onTitleChange(e.target.value.replace(/\n/g, ' '))}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter' || (e.key === 'ArrowDown' && e.currentTarget.selectionStart === title.length)) { e.preventDefault(); onEnter() }
+          }}
+          className="flex-1 min-w-0 bg-transparent text-3xl leading-tight font-serif font-bold text-texto outline-none resize-none overflow-hidden placeholder:text-texto-suave/40"
+        />
       </div>
 
-      {/* Botões de ação da página — visíveis ao hover */}
-      <div className="flex gap-2 mt-2 opacity-0 hover:opacity-100 transition-opacity focus-within:opacity-100">
-        {!icon && (
-          <button
-            onClick={() => setShowPicker(true)}
-            className="text-xs font-sans text-texto-suave hover:text-texto transition-colors"
-          >
-            + Adicionar ícone
-          </button>
-        )}
-        {!cover && (
-          <button
-            onClick={() => setShowCoverInput(true)}
-            className="text-xs font-sans text-texto-suave hover:text-texto transition-colors"
-          >
-            + Adicionar capa
-          </button>
-        )}
-      </div>
+      {!cover && !showCover && (
+        <button
+          onClick={() => setShowCover(true)}
+          className="mt-1 text-xs font-sans text-texto-suave hover:text-texto opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 transition-opacity"
+        >+ Adicionar capa</button>
+      )}
     </div>
   )
 }
