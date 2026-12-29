@@ -35,7 +35,7 @@ jobs:
         # GITHUB_PAGES_BASE: ajuste para '/nome-do-repo/' se necessário
         # Se o Pages for servido em usuario.github.io (sem sub-path), use '/'
         env:
-          GITHUB_PAGES_BASE: ${{ vars.GITHUB_PAGES_BASE || '/' }}
+          GITHUB_PAGES_BASE: ${{ vars.GITHUB_PAGES_BASE || '/biblioteca_proibida/' }}
         run: npm run build
 
       - name: Upload artifact do Pages
